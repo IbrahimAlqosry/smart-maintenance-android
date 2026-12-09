@@ -1,0 +1,159 @@
+// Public types: configuration, the adapters an app implements, and what the SDK reports.
+package io.github.ibrahimalqosry.smartmaintenance
+
+import java.time.Instant
+
+const val SDK_VERSION = "0.1.0"
+
+/** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
+val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
+    "GET_APP_HEALTH" to "health.read",
+    "GET_LOGS" to "logs.read",
+    "QUERY_LOCAL_DATA" to "db.read",
+    "CREATE_BACKUP" to "backup.create",
+    "RETRY_DOCUMENT" to "sync.retry",
+    "EXECUTE_REPAIR" to "repair.execute",
+)
+
+/** What the user can allow, with the words shown in the "Get help" screen. */
+val SM_SCOPE_TEXT: Map<String, String> = linkedMapOf(
+    "health.read" to "See the app’s health (version, storage, queue)",
+    "logs.read" to "Read the app’s recent logs",
+    "db.read" to "Run approved read-only checks on local data",
+    "backup.create" to "Take a backup of the local data",
+    "sync.retry" to "Send stuck documents again",
+    "repair.execute" to "Run an approved repair",
+)
+
+class SmConfig @JvmOverloads constructor(
+    /** `https://qosristudio-site.vercel.app/api/sm` */
+    val baseUrl: String,
+    /** android, ios, web, windows, macos, linux, server */
+    val platform: String,
+    /**
+     * Returns an enrolment token (`smb_…`) from YOUR backend, after the user signed in. Return null when not signed in
+     * yet: the SDK keeps queueing locally and asks again later. Called on the SDK's background thread: it may block.
+     */
+    val enrol: SmEnrol,
+    /** online, offline or hybrid */
+    val mode: String = "online",
+    val version: String? = null,
+    val build: String? = null,
+    /**
+     * Commands this build can run. The server never sends one that isn't listed. Add QUERY_LOCAL_DATA, CREATE_BACKUP
+     * or EXECUTE_REPAIR only with a [localData] adapter, and RETRY_DOCUMENT only with a [sync] adapter.
+     */
+    val capabilities: List<String> = listOf("GET_APP_HEALTH", "GET_LOGS"),
+    val localData: SmLocalDataAdapter? = null,
+    val sync: SmSyncAdapter? = null,
+    /** Extra health facts for GET_APP_HEALTH and the heartbeat (no personal data). */
+    val health: SmHealth? = null,
+    /** The queue's size limit. When full, the least important events are dropped first (and counted). */
+    val queueBytes: Long = 20L * 1024 * 1024,
+    /** Report uncaught exceptions as crashes (the app's own handler still runs afterwards). */
+    val captureUncaught: Boolean = true,
+)
+
+fun interface SmEnrol {
+    fun token(): String?
+}
+
+fun interface SmHealth {
+    fun facts(): Map<String, Any?>
+}
+
+/** How a command went. UNKNOWN = the app was interrupted after a change and can't tell whether it was applied. */
+enum class SmStatus { SUCCEEDED, FAILED, UNKNOWN;
+
+    val wire: String get() = name.lowercase()
+}
+
+class SmOutcome(val status: SmStatus, val code: String? = null, val result: Any? = null) {
+    companion object {
+        @JvmStatic @JvmOverloads
+        fun ok(result: Any? = null) = SmOutcome(SmStatus.SUCCEEDED, null, result)
+
+        @JvmStatic @JvmOverloads
+        fun failed(code: String, result: Any? = null) = SmOutcome(SmStatus.FAILED, code, result)
+
+        @JvmStatic
+        fun unknown(code: String) = SmOutcome(SmStatus.UNKNOWN, code)
+    }
+}
+
+/** Read-only checks, backups and repairs on the app's own local data. The app decides what each id means. */
+interface SmLocalDataAdapter {
+    /** QUERY_LOCAL_DATA: one of the app's own, pre-approved read-only queries. Counts and references, never content. */
+    fun query(queryId: String, params: Map<String, Any?>): SmOutcome = SmOutcome.failed("NOT_SUPPORTED")
+
+    /** CREATE_BACKUP: a consistent copy of the local database, up to 20 MB. Uploaded in parts with a checksum. */
+    fun backup(): ByteArray? = null
+
+    /** EXECUTE_REPAIR: a repair the app ships with. Take a backup and check before and after; refuse unknown ids. */
+    fun repair(repairId: String, params: Map<String, Any?>): SmOutcome = SmOutcome.failed("NOT_SUPPORTED")
+}
+
+/** The app's sync engine stays the owner of its documents. */
+interface SmSyncAdapter {
+    /** Every failed document now (`complete = true`), references and error codes only. */
+    fun report(): SmSyncReport
+
+    /** RETRY_DOCUMENT: send it again with the document's own fixed idempotency key. */
+    fun retry(documentRef: String, documentType: String?): SmOutcome
+}
+
+class SmSyncReport @JvmOverloads constructor(
+    val pendingCount: Int,
+    val failedCount: Int,
+    val lastSuccessAt: Instant? = null,
+    val documents: List<SmSyncDocument> = emptyList(),
+    val complete: Boolean = true,
+) {
+    fun toJson(): Map<String, Any?> = buildMap {
+        put("pendingCount", pendingCount)
+        put("failedCount", failedCount)
+        lastSuccessAt?.let { put("lastSuccessAt", it.toString()) }
+        put("complete", complete)
+        put("documents", documents.map { it.toJson() })
+    }
+}
+
+class SmSyncDocument @JvmOverloads constructor(
+    val ref: String,
+    val type: String? = null,
+    val errorCode: String? = null,
+    val message: String? = null,
+    val dependsOn: List<String> = emptyList(),
+) {
+    fun toJson(): Map<String, Any?> = buildMap {
+        put("ref", ref)
+        put("type", type)
+        put("errorCode", errorCode)
+        put("message", message)
+        if (dependsOn.isNotEmpty()) put("dependsOn", dependsOn)
+    }
+}
+
+/** The state of a help session, as the "Get help" screen shows it. */
+data class SmSession(
+    val id: String,
+    /** requested, claimed, active, revoked, closed, expired */
+    val state: String,
+    val scopes: List<String>,
+    val minutes: Int,
+    val code: String? = null,
+    val codeExpiresAt: Instant? = null,
+    val expiresAt: Instant? = null,
+    val operatorName: String? = null,
+) {
+    val open: Boolean get() = state == "requested" || state == "claimed" || state == "active"
+}
+
+fun interface SmSessionListener {
+    fun changed(session: SmSession?)
+}
+
+/** Called on the SDK's background thread with the answer, or the error. */
+fun interface SmCallback<T> {
+    fun done(value: T?, error: Exception?)
+}

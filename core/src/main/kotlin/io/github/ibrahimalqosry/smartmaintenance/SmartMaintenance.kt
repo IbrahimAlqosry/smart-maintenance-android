@@ -1,0 +1,735 @@
+// SmartMaintenance: identity, error capture, the queue and its sending, heartbeat, help sessions and commands.
+//
+// Rule this file keeps: nothing here may stop or slow down the app. Every public call returns at once or fails quietly;
+// all network work happens on one background thread, with backoff. Same protocol as the Flutter SDK.
+package io.github.ibrahimalqosry.smartmaintenance
+
+import java.security.SecureRandom
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+
+private val rnd = SecureRandom()
+private val STEP_TYPES = setOf("screen", "tap", "http", "log", "state", "custom")
+private val WITH_STEPS = setOf("crash", "error", "business_error")
+
+fun newUuid(): String {
+    val b = ByteArray(16).also(rnd::nextBytes)
+    b[6] = ((b[6].toInt() and 0x0f) or 0x40).toByte()
+    b[8] = ((b[8].toInt() and 0x3f) or 0x80).toByte()
+    val h = b.toHex()
+    return "${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}"
+}
+
+private val secretKey = Regex("pass|secret|token|auth|cookie|session|card|iban|cvv|pin\\b|otp|api[_-]?key", RegexOption.IGNORE_CASE)
+private val secretValue = Regex("(bearer\\s+[\\w\\-.~+/]+=*|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+|sm[kbi]_[\\w-]{10,})", RegexOption.IGNORE_CASE)
+
+/** Cleans before anything leaves the device (the server cleans again, but we don't rely on it). */
+fun cleanForSending(v: Any?, depth: Int = 0): Any? = when {
+    v == null || v is Number || v is Boolean -> v
+    v is String -> (if (v.length > 1000) v.substring(0, 1000) else v).replace(secretValue, "[redacted]")
+    depth >= 3 -> "[…]"
+    v is Map<*, *> -> {
+        val out = LinkedHashMap<String, Any?>()
+        for ((k, x) in v.entries.take(50)) {
+            val key = k.toString()
+            out[key] = if (secretKey.containsMatchIn(key)) "[redacted]" else cleanForSending(x, depth + 1)
+        }
+        out
+    }
+    v is Iterable<*> -> v.take(20).map { cleanForSending(it, depth + 1) }
+    v is Array<*> -> v.take(20).map { cleanForSending(it, depth + 1) }
+    else -> cleanForSending(v.toString(), depth)
+}
+
+class SmartMaintenance private constructor(
+    val config: SmConfig,
+    private val api: SmApi,
+    val store: SmStore,
+    private val secrets: SmSecrets,
+) {
+    companion object {
+        @Volatile
+        private var current: SmartMaintenance? = null
+
+        /** The running instance, or null if [start] wasn't called or failed. */
+        @JvmStatic
+        val instance: SmartMaintenance? get() = current
+
+        /**
+         * Starts the SDK. Never throws and never blocks the app for long: on any problem it returns null and the app
+         * carries on. On Android, call `SmartMaintenanceAndroid.start(context, config)` instead, which provides the
+         * store and the secrets.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun start(config: SmConfig, store: SmStore, secrets: SmSecrets, http: SmHttp = UrlConnectionHttp): SmartMaintenance? {
+            current?.let { return it }
+            return try {
+                val sm = SmartMaintenance(config, SmApi(config.baseUrl, http), store, secrets)
+                sm.begin()
+                current = sm
+                sm
+            } catch (e: Exception) {
+                System.err.println("Smart Maintenance did not start: $e")
+                null
+            }
+        }
+
+        /** Reports an error. Returns at once; it is queued locally and sent in the background. */
+        @JvmStatic
+        @JvmOverloads
+        fun capture(
+            error: Throwable,
+            module: String? = null,
+            operation: String? = null,
+            errorCode: String? = null,
+            businessImpact: String = "none",
+            type: String = "error",
+            severity: String? = null,
+            context: Map<String, Any?>? = null,
+            traceId: String? = null,
+        ) {
+            current?.track(
+                type, error.toString(), error.stackTraceToString(), module, operation, errorCode, businessImpact,
+                severity ?: if (type == "crash") "fatal" else "error", context, traceId,
+            )
+        }
+
+        /** A business operation that failed without an exception (a rejected invoice, a blocked posting…). */
+        @JvmStatic
+        @JvmOverloads
+        fun trackBusinessEvent(
+            operation: String,
+            module: String? = null,
+            errorCode: String? = null,
+            message: String? = null,
+            businessImpact: String = "blocking",
+            severity: String = "error",
+            context: Map<String, Any?>? = null,
+        ) {
+            current?.track("business_error", message, null, module, operation, errorCode, businessImpact, severity, context, null)
+        }
+
+        /** A line for the local log (read by support only with GET_LOGS and the user's consent). Also a step. */
+        @JvmStatic
+        @JvmOverloads
+        fun log(message: String, level: String = "info") {
+            val sm = current ?: return
+            sm.addStep("log", message, if (level == "info") null else mapOf("level" to level))
+            sm.exec.execute { quietly { sm.store.log(level, message.replace(secretValue, "[redacted]")) } }
+        }
+
+        /**
+         * A step in the app (a screen opened, a button tapped, a request made…). The last 50 go with each error, so
+         * support sees what the user did before it. Type: screen, tap, http, log, state or custom. No personal data.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun step(message: String, type: String = "custom", data: Map<String, Any?>? = null) {
+            current?.addStep(type, message, data)
+        }
+
+        private inline fun quietly(body: () -> Unit) {
+            try { body() } catch (e: Exception) { System.err.println("Smart Maintenance: $e") }
+        }
+    }
+
+    /** Everything the SDK does happens on this one thread, in order. */
+    private val exec: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "smart-maintenance").apply { isDaemon = true }
+    }
+    private val verifier = SmVerifier()
+
+    lateinit var installationId: String
+        private set
+
+    private var token: String? = null
+    private var tokenExpires: Instant? = null
+
+    @Volatile
+    var sendingEnabled = true
+        private set
+    private var heartbeatSeconds = 300L
+    private var maxEvents = 100
+    private var maxBytes = 256 * 1024
+
+    private var heartbeatTimer: ScheduledFuture<*>? = null
+    private var flushTimer: ScheduledFuture<*>? = null
+    private var fastTimer: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var closed = false
+    private var failures = 0
+    private var notBefore = 0L
+    private var previousHandler: Thread.UncaughtExceptionHandler? = null
+
+    @Volatile
+    var session: SmSession? = null
+        private set
+
+    // The last 50 steps, oldest first (memory only: they travel with the next error or crash)
+    private val steps = ArrayDeque<Map<String, Any?>>()
+
+    fun addStep(type: String, message: String, data: Map<String, Any?>? = null) {
+        if (closed || message.isBlank()) return
+        val s = buildMap {
+            put("at", Instant.now().toString())
+            put("type", if (type in STEP_TYPES) type else "custom")
+            put("message", (if (message.length > 200) message.substring(0, 200) else message).replace(secretValue, "[redacted]"))
+            data?.let { put("data", cleanForSending(it, 2)) }
+        }
+        synchronized(steps) {
+            steps.addLast(s)
+            while (steps.size > 50) steps.removeFirst()
+        }
+    }
+
+    /** The steps so far (what an error event carries). */
+    fun steps(): List<Map<String, Any?>> = synchronized(steps) { steps.toList() }
+    private val listeners = CopyOnWriteArrayList<SmSessionListener>()
+
+    private fun begin() {
+        installationId = secrets.read("installationId") ?: ""
+        if (installationId.isEmpty()) {
+            installationId = newUuid() // random, once; never tied to the hardware
+            secrets.write("installationId", installationId)
+        }
+        token = secrets.read("token")
+        tokenExpires = secrets.read("tokenExpires")?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        if (config.captureUncaught) hookUncaught()
+        exec.execute { quietly { store.prune() } }
+        exec.schedule({ heartbeatNow() }, 2, TimeUnit.SECONDS) // the first contact happens in the background
+        heartbeatTimer = exec.scheduleWithFixedDelay({ heartbeatNow() }, heartbeatSeconds, heartbeatSeconds, TimeUnit.SECONDS)
+    }
+
+    /** Stops timers and closes the database (tests, or when the user signs out of the app). */
+    fun close() {
+        if (closed) return
+        closed = true
+        if (Thread.getDefaultUncaughtExceptionHandler() === uncaught) Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        exec.submit { quietly { store.close() } }
+        exec.shutdown()
+        try { exec.awaitTermination(5, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+        if (current === this) current = null
+    }
+
+    /** When the user signs out: forget the token (the installation id stays). */
+    fun signOut(): Future<*> = exec.submit { forgetToken() }
+
+    private fun forgetToken() {
+        token = null
+        tokenExpires = null
+        secrets.delete("token")
+        secrets.delete("tokenExpires")
+    }
+
+    // ---------------------------------------------------------------- capturing
+
+    private val uncaught = Thread.UncaughtExceptionHandler { t, e ->
+        try {
+            // Written at once on the crashing thread: the process may end right after this
+            // (with any errors still waiting to be saved)
+            store.enqueueAll(takeWaiting() + event("crash", e.toString(), e.stackTraceToString(), null, "uncaught", null, "none", "fatal", mapOf("thread" to t.name), null))
+        } catch (_: Throwable) {}
+        previousHandler?.uncaughtException(t, e)
+    }
+
+    private fun hookUncaught() {
+        previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler(uncaught)
+    }
+
+    private fun event(
+        type: String, message: String?, stack: String?, module: String?, operation: String?, errorCode: String?,
+        businessImpact: String, severity: String?, context: Map<String, Any?>?, traceId: String?,
+    ): Map<String, Any?> = buildMap {
+        put("eventId", newUuid())
+        put("type", type)
+        severity?.let { put("severity", it) }
+        put("occurredAt", Instant.now().toString())
+        module?.let { put("module", it) }
+        operation?.let { put("operation", it) }
+        errorCode?.let { put("errorCode", it) }
+        message?.let { put("message", cleanForSending(if (it.length > 2000) it.substring(0, 2000) else it)) }
+        stack?.let { put("stack", cleanForSending(if (it.length > 8000) it.substring(0, 8000) else it)) }
+        if (traceId != null && Regex("^[0-9a-f]{32}$").matches(traceId)) put("traceId", traceId)
+        put("businessImpact", businessImpact)
+        context?.let { put("context", cleanForSending(it)) }
+        if (type in WITH_STEPS) steps().takeIf { it.isNotEmpty() }?.let { put("breadcrumbs", it) }
+    }
+
+    @JvmOverloads
+    fun track(
+        type: String,
+        message: String? = null,
+        stack: String? = null,
+        module: String? = null,
+        operation: String? = null,
+        errorCode: String? = null,
+        businessImpact: String = "none",
+        severity: String? = null,
+        context: Map<String, Any?>? = null,
+        traceId: String? = null,
+    ) {
+        if (closed) return
+        val e = event(type, message, stack, module, operation, errorCode, businessImpact, severity, context, traceId)
+        waiting.add(e)
+        // One save for everything that arrives before the background thread gets to it
+        if (saving.compareAndSet(false, true)) {
+            try {
+                exec.execute { saving.set(false); quietly { store.enqueueAll(takeWaiting()); soon() } }
+            } catch (_: Exception) { saving.set(false) }
+        }
+    }
+
+    private val waiting = ConcurrentLinkedQueue<Map<String, Any?>>()
+    private val saving = AtomicBoolean(false)
+
+    private fun takeWaiting(): List<Map<String, Any?>> {
+        val out = ArrayList<Map<String, Any?>>()
+        while (true) out.add(waiting.poll() ?: break)
+        return out
+    }
+
+    private fun soon() {
+        if (flushTimer?.isDone == false) return
+        val wait = maxOf(2000L, notBefore - System.currentTimeMillis())
+        flushTimer = exec.schedule({ flushNow() }, wait, TimeUnit.MILLISECONDS)
+    }
+
+    // ---------------------------------------------------------------- token
+
+    private fun ensureToken(): String? {
+        val exp = tokenExpires
+        if (token != null && exp != null && exp.isBefore(Instant.now().plusSeconds(3 * 86_400))) {
+            try {
+                val r = api.post("token", emptyMap(), token)
+                saveToken(r["token"] as String, r["expiresAt"].asStr())
+            } catch (e: SmApiException) {
+                if (e.unauthorized) forgetToken()
+            }
+        }
+        token?.let { return it }
+        val boot = config.enrol.token() // the app's backend, after the user signed in
+        if (boot.isNullOrEmpty()) return null
+        val r = api.post(
+            "register",
+            buildMap {
+                put("installationId", installationId)
+                put("platform", config.platform)
+                put("mode", config.mode)
+                config.version?.let { put("version", it) }
+                config.build?.let { put("build", it) }
+                put("sdkVersion", "android-$SDK_VERSION")
+            },
+            boot,
+        )
+        saveToken(r["token"] as String, r["expiresAt"].asStr())
+        applyConfig(r["config"])
+        return token
+    }
+
+    private fun saveToken(t: String, expiresAt: String?) {
+        token = t
+        tokenExpires = expiresAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        secrets.write("token", t)
+        if (expiresAt != null) secrets.write("tokenExpires", expiresAt)
+    }
+
+    private fun applyConfig(c: Any?) {
+        val m = c.asMap() ?: return
+        sendingEnabled = m["enabled"] != false
+        val hb = m["heartbeatSeconds"].asInt()
+        if (hb != null && hb >= 30 && hb.toLong() != heartbeatSeconds && !closed) {
+            heartbeatSeconds = hb.toLong()
+            heartbeatTimer?.cancel(false)
+            heartbeatTimer = exec.scheduleWithFixedDelay({ heartbeatNow() }, heartbeatSeconds, heartbeatSeconds, TimeUnit.SECONDS)
+        }
+        m["batch"].asMap()?.let { b ->
+            b["maxEvents"].asInt()?.let { maxEvents = it }
+            b["maxBytes"].asInt()?.let { maxBytes = it }
+        }
+    }
+
+    /** A device call with the token; on 401 the token is renewed through enrolment once. */
+    private fun call(action: String, body: Map<String, Any?>): Map<String, Any?> {
+        val t = ensureToken() ?: throw SmApiException(401, "NOT_ENROLLED", "Not enrolled yet (the app has no enrolment token).")
+        return try {
+            api.post(action, body, t).also { r -> r["config"]?.let(::applyConfig) }
+        } catch (e: SmApiException) {
+            if (!e.unauthorized) throw e
+            forgetToken()
+            val again = ensureToken() ?: throw e
+            api.post(action, body, again)
+        }
+    }
+
+    private fun failed(e: SmApiException?) {
+        failures++
+        // 1 s, 2 s, 4 s … up to 5 minutes, with jitter; Retry-After wins when the server sends it
+        val base = minOf(300L, 1L shl minOf(failures - 1, 9))
+        val wait = e?.retryAfterSeconds?.times(1000) ?: (base * 1000 * (0.5 + rnd.nextDouble())).toLong()
+        notBefore = System.currentTimeMillis() + wait
+    }
+
+    // ---------------------------------------------------------------- sending
+
+    /** Sends what's queued, in batches, in the background. The Future completes when this run is over. */
+    fun flush(): Future<*> = exec.submit { flushNow() }
+
+    private fun flushNow() {
+        if (closed || !sendingEnabled || System.currentTimeMillis() < notBefore) return
+        try {
+            while (!closed && sendingEnabled) {
+                val batch = store.batch(maxEvents, maxBytes)
+                if (batch.isEmpty()) break
+                val r = try {
+                    call("events", mapOf("events" to batch.map { Json.parse(it.json) }))
+                } catch (e: SmApiException) {
+                    if (e.status == 413) {
+                        maxEvents = maxOf(1, maxEvents / 2)
+                        continue
+                    }
+                    if (e.code == "NOT_ENROLLED" || e.forbidden) break // keep them; try again later
+                    failed(e)
+                    soon()
+                    break
+                }
+                failures = 0
+                val done = HashSet<String>()
+                r["accepted"].asList()?.forEach { done.add(it.toString()) }
+                r["duplicates"].asList()?.forEach { done.add(it.toString()) }
+                // A rejection for the id, schema or a conflict will never be accepted: drop it
+                r["rejected"].asList()?.mapNotNull { it.asMap() }?.forEach {
+                    if (it["code"] in listOf("INVALID_ID", "INVALID_SCHEMA", "CONFLICT")) done.add(it["eventId"].toString())
+                }
+                store.remove(done)
+                if (done.isEmpty()) break // nothing moved: don't spin
+            }
+        } catch (e: Exception) {
+            System.err.println("Smart Maintenance: sending failed: $e")
+        }
+    }
+
+    // ---------------------------------------------------------------- heartbeat and health
+
+    fun health(): Map<String, Any?> {
+        val (count, bytes) = store.queueSize()
+        val extra = try { config.health?.facts() ?: emptyMap() } catch (_: Exception) { emptyMap() }
+        return buildMap {
+            put("sdk", "android-$SDK_VERSION")
+            put("platform", config.platform)
+            put("mode", config.mode)
+            config.version?.let { put("version", it) }
+            put("queuedEvents", count)
+            put("queuedBytes", bytes)
+            put("droppedEvents", store.droppedCount())
+            put("sendingEnabled", sendingEnabled)
+            (cleanForSending(extra) as? Map<*, *>)?.forEach { (k, v) -> put(k.toString(), v) }
+        }
+    }
+
+    /** Tells the server this installation is alive; learns the config (kill switch) and whether a session is open. */
+    fun heartbeat(): Future<*> = exec.submit { heartbeatNow() }
+
+    private fun heartbeatNow() {
+        if (closed) return
+        try {
+            val r = call(
+                "heartbeat",
+                buildMap {
+                    put("capabilities", capabilities)
+                    put("health", health())
+                    config.version?.let { put("version", it) }
+                    config.build?.let { put("build", it) }
+                },
+            )
+            failures = 0
+            if (config.sync != null) reportSyncNow()
+            val open = r["session"].asStr()
+            if (open != null && session == null) session = SmSession(open, "requested", emptyList(), 0)
+            if (open != null) startFast()
+            flushNow()
+        } catch (e: SmApiException) {
+            if (e.code != "NOT_ENROLLED") failed(e)
+        } catch (_: Exception) {}
+    }
+
+    val capabilities: List<String>
+        get() = config.capabilities.filter {
+            when (it) {
+                "RETRY_DOCUMENT" -> config.sync != null
+                "QUERY_LOCAL_DATA", "CREATE_BACKUP", "EXECUTE_REPAIR" -> config.localData != null
+                else -> SM_COMMAND_SCOPES.containsKey(it)
+            }
+        }
+
+    /** The app's sync state for the Sync Center. Call it after each sync attempt too. */
+    fun reportSync(): Future<*> = exec.submit { reportSyncNow() }
+
+    private fun reportSyncNow() {
+        val s = config.sync ?: return
+        if (!sendingEnabled) return
+        try { call("sync_report", s.report().toJson()) } catch (_: Exception) {}
+    }
+
+    // ---------------------------------------------------------------- help sessions
+
+    /** Called (on the SDK thread) whenever the session changes; null when there is none. */
+    fun addSessionListener(l: SmSessionListener) { listeners.add(l) }
+    fun removeSessionListener(l: SmSessionListener) { listeners.remove(l) }
+
+    private fun emit(s: SmSession?) {
+        session = s
+        for (l in listeners) try { l.changed(s) } catch (_: Exception) {}
+    }
+
+    private fun <T> run(callback: SmCallback<T>?, body: () -> T): Future<T> = exec.submit<T> {
+        try {
+            body().also { callback?.done(it, null) }
+        } catch (e: Exception) {
+            callback?.done(null, e)
+            throw e
+        }
+    }
+
+    /** The user asks for help: the session carries the code they read to support. */
+    @JvmOverloads
+    fun requestHelp(scopes: List<String>, minutes: Int = 30, callback: SmCallback<SmSession>? = null): Future<SmSession> = run(callback) {
+        val r = call("session_request", mapOf("scopes" to scopes, "minutes" to minutes))
+        val s = SmSession(
+            id = r["sessionId"] as String,
+            state = "requested",
+            scopes = r["scopes"].asList()?.map { it.toString() } ?: scopes,
+            minutes = r["minutes"].asInt() ?: minutes,
+            code = r["code"].asStr(),
+            codeExpiresAt = r["codeExpiresAt"].asStr()?.let { runCatching { Instant.parse(it) }.getOrNull() },
+        )
+        emit(s)
+        startFast()
+        s
+    }
+
+    /** The user taps Allow (they may untick scopes first). */
+    @JvmOverloads
+    fun allow(scopes: List<String>? = null, callback: SmCallback<SmSession>? = null): Future<SmSession> = run(callback) {
+        val s = session ?: throw IllegalStateException("No session.")
+        val r = call("session_consent", buildMap { put("sessionId", s.id); scopes?.let { put("scopes", it) } })
+        setSession(r["session"])
+        session!!
+    }
+
+    /** The user taps Stop. Works in every state. */
+    @JvmOverloads
+    fun stop(callback: SmCallback<Unit>? = null): Future<Unit> = run(callback) {
+        val s = session ?: return@run
+        try { call("session_revoke", mapOf("sessionId" to s.id)) } catch (_: Exception) {}
+        emit(s.copy(state = "revoked"))
+        endFast()
+    }
+
+    private fun setSession(j: Any?) {
+        val m = j.asMap() ?: return
+        val prev = session
+        val id = m["id"] as String
+        val next = SmSession(
+            id = id,
+            state = m["state"] as String,
+            scopes = m["scopes"].asList()?.map { it.toString() } ?: emptyList(),
+            minutes = m["minutes"].asInt() ?: prev?.minutes ?: 0,
+            code = if (prev?.id == id) prev.code else null,
+            codeExpiresAt = if (prev?.id == id) prev.codeExpiresAt else null,
+            expiresAt = m["expiresAt"].asStr()?.let { runCatching { Instant.parse(it) }.getOrNull() },
+            operatorName = m["operator"].asMap()?.get("name").asStr(),
+        )
+        if (prev == null || prev.state != next.state || prev.operatorName != next.operatorName || prev.scopes != next.scopes) emit(next)
+        else session = next
+    }
+
+    // While a session is open: every 3 s, the session state and (when active) commands
+    private fun startFast() {
+        if (fastTimer?.isDone == false || closed) return
+        fastTimer = exec.scheduleWithFixedDelay({ tick() }, 0, 3, TimeUnit.SECONDS)
+    }
+
+    private fun endFast() {
+        fastTimer?.cancel(false)
+        fastTimer = null
+    }
+
+    private fun tick() {
+        val s = session
+        if (s == null || closed) return endFast()
+        try {
+            setSession(call("session_get", mapOf("sessionId" to s.id))["session"])
+        } catch (e: SmApiException) {
+            if (e.status == 404) {
+                emit(null)
+                return endFast()
+            }
+        } catch (_: Exception) {}
+        val now = session
+        if (now == null || !now.open) return endFast()
+        if (now.state == "active") pollNow()
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    /** Results that never reached the server go first (sent again, never run again), then new commands. */
+    fun pollCommands(): Future<*> = exec.submit { pollNow() }
+
+    private fun pollNow() {
+        if (closed) return
+        try {
+            resendUnsent()
+            val r = call("commands", emptyMap())
+            r["commands"].asList()?.mapNotNull { it.asMap() }?.forEach { process(it) }
+        } catch (e: Exception) {
+            System.err.println("Smart Maintenance: commands: $e")
+        }
+    }
+
+    private fun resendUnsent() {
+        for (j in store.unsent()) {
+            if (j.state == "running") {
+                // The app stopped while it ran: we can't tell whether it was applied
+                store.journalDone(j.id, "unknown", "INTERRUPTED", null)
+                sendResult(j.id, "unknown", "INTERRUPTED", null)
+            } else {
+                sendResult(j.id, j.status ?: "unknown", j.code, j.result)
+            }
+        }
+    }
+
+    private fun sendResult(id: String, status: String, code: String?, resultJson: String?) {
+        try {
+            call(
+                "command_result",
+                buildMap {
+                    put("commandId", id)
+                    put("status", status)
+                    code?.let { put("resultCode", it) }
+                    resultJson?.let { put("result", Json.parse(it)) }
+                },
+            )
+            store.journalSent(id)
+        } catch (e: SmApiException) {
+            // 404 / 409: the server already has a result or the command is gone; nothing more to send
+            if (e.status == 404 || e.status == 409) store.journalSent(id)
+        }
+    }
+
+    private fun process(c: Map<String, Any?>) {
+        val id = c["commandId"].toString()
+        val type = c["type"].toString()
+        if (store.journal(id) != null) return // already handled (its result is resent above)
+        var check = verifier.check(c, installationId)
+        if (check.reason == "UNKNOWN_KEY" || verifier.isEmpty) {
+            try {
+                verifier.load(api.get("keys")["keys"].asList() ?: emptyList()) // a new key after a rotation
+                check = verifier.check(c, installationId)
+            } catch (_: Exception) {}
+        }
+        val s = session
+        var refuse: String? = if (check.ok) null else check.reason
+        if (refuse == null && (s == null || s.state != "active" || s.id != c["sessionId"])) refuse = "NO_ACTIVE_SESSION"
+        if (refuse == null && !s!!.scopes.contains(SM_COMMAND_SCOPES[type])) refuse = "NOT_ALLOWED_BY_USER"
+        if (refuse == null && !capabilities.contains(type)) refuse = "NOT_SUPPORTED"
+        if (!store.journalStart(id, type)) return
+        if (refuse != null) {
+            store.journalDone(id, "failed", refuse, null)
+            return sendResult(id, "failed", refuse, null)
+        }
+        try {
+            call("command_ack", mapOf("commandId" to id))
+        } catch (e: SmApiException) {
+            if (e.status == 409 || e.status == 404) {
+                store.journalDone(id, "failed", "NOT_RUNNABLE", null)
+                store.journalSent(id)
+                return
+            }
+        }
+        val out = runWithTimeout(id, type, check.params)
+        var resultJson = out.result?.let { Json.stringify(cleanForSending(it)) }
+        if (resultJson != null && resultJson.toByteArray(Charsets.UTF_8).size > 60 * 1024) {
+            // Too big to send inline: it goes up as an artifact
+            resultJson = try {
+                val art = upload(id, resultJson.toByteArray(Charsets.UTF_8), "$type.json")
+                Json.stringify(mapOf("artifactId" to art, "note" to "The full result is attached."))
+            } catch (_: Exception) {
+                Json.stringify(mapOf("note" to "The result was too large to send."))
+            }
+        }
+        store.journalDone(id, out.status.wire, out.code, resultJson)
+        sendResult(id, out.status.wire, out.code, resultJson)
+    }
+
+    /** The app's own code runs on a helper thread with a 3-minute limit, so a stuck adapter can't block the SDK. */
+    private fun runWithTimeout(id: String, type: String, params: Map<String, Any?>): SmOutcome {
+        val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "smart-maintenance-command").apply { isDaemon = true } }
+        return try {
+            worker.submit<SmOutcome> { runCommand(id, type, params) }.get(3, TimeUnit.MINUTES)
+        } catch (_: TimeoutException) {
+            SmOutcome.unknown("TIMEOUT")
+        } catch (e: Exception) {
+            SmOutcome.failed("ERROR", mapOf("message" to cleanForSending((e.cause ?: e).toString())))
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    private fun runCommand(id: String, type: String, params: Map<String, Any?>): SmOutcome = when (type) {
+        "GET_APP_HEALTH" -> SmOutcome.ok(health())
+        "GET_LOGS" -> {
+            val limit = params["limit"].asInt()?.coerceIn(1, 500) ?: 200
+            SmOutcome.ok(mapOf("logs" to store.logs(limit, params["level"].asStr())))
+        }
+        "QUERY_LOCAL_DATA" -> config.localData!!.query(params["queryId"]?.toString() ?: "", params)
+        "CREATE_BACKUP" -> {
+            val bytes = config.localData!!.backup()
+            if (bytes == null || bytes.isEmpty()) {
+                SmOutcome.failed("NO_BACKUP")
+            } else {
+                val art = upload(id, bytes, "backup.db")
+                SmOutcome.ok(mapOf("artifactId" to art, "bytes" to bytes.size, "sha256" to sha256Hex(bytes)))
+            }
+        }
+        "RETRY_DOCUMENT" -> config.sync!!.retry(params["documentRef"]?.toString() ?: "", params["documentType"].asStr())
+            .also { exec.execute { reportSyncNow() } }
+        "EXECUTE_REPAIR" -> config.localData!!.repair(params["repairId"]?.toString() ?: "", params)
+        else -> SmOutcome.failed("NOT_SUPPORTED")
+    }
+
+    /** Uploads in parts with a checksum; a part that fails is sent again (the server replaces it). */
+    private fun upload(commandId: String, bytes: ByteArray, name: String): String {
+        val init = call("artifact_init", mapOf("commandId" to commandId, "bytes" to bytes.size, "sha256" to sha256Hex(bytes), "name" to name))
+        val artifactId = init["artifactId"] as String
+        val part = init["partBytes"].asInt()!!
+        val parts = init["parts"].asInt()!!
+        for (i in 0 until parts) {
+            val chunk = bytes.copyOfRange(i * part, minOf(bytes.size, (i + 1) * part))
+            var attempt = 0
+            while (true) {
+                try {
+                    call("artifact_part", mapOf("artifactId" to artifactId, "index" to i, "data" to Base64.getEncoder().encodeToString(chunk)))
+                    break
+                } catch (e: SmApiException) {
+                    if (!e.retryable || attempt >= 3) throw e
+                    Thread.sleep(1000L shl attempt)
+                    attempt++
+                }
+            }
+        }
+        call("artifact_complete", mapOf("artifactId" to artifactId))
+        return artifactId
+    }
+}
