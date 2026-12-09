@@ -7,5 +7,5 @@ plugins {
 allprojects {
     // On JitPack the library is served as com.github.IbrahimAlqosry.smart-maintenance-android:<module>:<tag>
     group = if (System.getenv("JITPACK") != null) "com.github.IbrahimAlqosry.smart-maintenance-android" else "io.github.ibrahimalqosry"
-    version = System.getenv("VERSION")?.takeIf { System.getenv("JITPACK") != null } ?: "0.1.0"
+    version = System.getenv("VERSION")?.takeIf { System.getenv("JITPACK") != null } ?: "0.2.0"
 }

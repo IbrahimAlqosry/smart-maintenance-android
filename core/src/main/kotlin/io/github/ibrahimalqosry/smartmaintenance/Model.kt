@@ -3,7 +3,7 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.1.0"
+const val SDK_VERSION = "0.2.0"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
@@ -52,6 +52,21 @@ class SmConfig @JvmOverloads constructor(
     val queueBytes: Long = 20L * 1024 * 1024,
     /** Report uncaught exceptions as crashes (the app's own handler still runs afterwards). */
     val captureUncaught: Boolean = true,
+    /**
+     * A name support recognises for this device, like "Front desk tablet". Default: the device's own name from its
+     * settings (Android 7.1 and later), or the computer's name on a server.
+     */
+    val deviceName: String? = null,
+    /**
+     * Your own serial number or asset tag for this device, shown in Care. Android 10 and later doesn't give apps the
+     * hardware serial, so pass it when your app knows it: from device management, or a terminal vendor's SDK.
+     */
+    val serial: String? = null,
+    /**
+     * Optional: anything more support should see about this device, like `mapOf("branch" to "Aden")`. Up to 12 short
+     * texts. Never secrets: keys that look like them are dropped.
+     */
+    val deviceDetails: Map<String, String>? = null,
 )
 
 fun interface SmEnrol {

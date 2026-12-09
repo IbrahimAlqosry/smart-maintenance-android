@@ -57,6 +57,39 @@ class ClientTest {
     }
 
     @Test
+    fun `the device and the signed-in user go with register, heartbeat and errors, and clearUser sends null`() {
+        val fake = Fake { c ->
+            when (c.action) {
+                "register" -> register(c)
+                "events" -> accept(c)
+                else -> 200 to mapOf("session" to null)
+            }
+        }
+        val s = SmartMaintenance.start(
+            SmConfig("https://x.test/api/sm/", "android", SmEnrol { "smb_boot" }, captureUncaught = false, deviceName = "Front desk tablet", serial = "POS-00417", deviceDetails = mapOf("branch" to "Aden")),
+            SmStore(JdbcSql()), SmMemorySecrets(), fake,
+            mapOf("name" to "Galaxy Tab", "manufacturer" to "Samsung", "model" to "SM-T505", "os" to "Android", "osVersion" to "14"),
+        ) ?: fail("did not start")
+        sm = s
+        SmartMaintenance.setUser("42", "Mona Adel", mapOf("role" to "Cashier"))
+        s.heartbeat().get(5, TimeUnit.SECONDS)
+        until("heartbeat with the user") { fake.of("heartbeat").any { it.body["user"] != null } }
+        val reg = fake.of("register").single()
+        assertEquals(mapOf("name" to "Front desk tablet", "manufacturer" to "Samsung", "model" to "SM-T505", "os" to "Android", "osVersion" to "14", "serial" to "POS-00417", "details" to mapOf("branch" to "Aden")), reg.body["device"], "the app's name and serial win")
+        assertEquals(mapOf("id" to "42", "name" to "Mona Adel", "details" to mapOf("role" to "Cashier")), fake.of("heartbeat").last().body["user"])
+        SmartMaintenance.trackBusinessEvent("close_shift", errorCode = "DRAWER_MISMATCH")
+        s.flush().get(5, TimeUnit.SECONDS)
+        until("event sent") { fake.of("events").isNotEmpty() }
+        assertEquals(mapOf("id" to "42", "name" to "Mona Adel", "details" to mapOf("role" to "Cashier")), fake.of("events").last().body["events"].asList()!!.single().asMap()!!["user"])
+        SmartMaintenance.clearUser()
+        until("heartbeat after sign-out") { fake.of("heartbeat").last().body.let { it.containsKey("user") && it["user"] == null } }
+        SmartMaintenance.trackBusinessEvent("close_shift", errorCode = "DRAWER_MISMATCH")
+        s.flush().get(5, TimeUnit.SECONDS)
+        until("second event sent") { fake.of("events").size >= 2 }
+        assertTrue(!fake.of("events").last().body["events"].asList()!!.single().asMap()!!.containsKey("user"))
+    }
+
+    @Test
     fun `enrols once, sends events and empties the queue`() {
         val fake = Fake { c ->
             when (c.action) {

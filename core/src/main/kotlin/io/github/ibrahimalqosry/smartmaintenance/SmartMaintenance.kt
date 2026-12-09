@@ -71,10 +71,15 @@ class SmartMaintenance private constructor(
          */
         @JvmStatic
         @JvmOverloads
-        fun start(config: SmConfig, store: SmStore, secrets: SmSecrets, http: SmHttp = UrlConnectionHttp): SmartMaintenance? {
+        fun start(
+            config: SmConfig, store: SmStore, secrets: SmSecrets, http: SmHttp = UrlConnectionHttp,
+            /** What the platform layer knows about the device (Android: maker, model, system); default: this JVM's host. */
+            device: Map<String, String> = jvmDevice(),
+        ): SmartMaintenance? {
             current?.let { return it }
             return try {
                 val sm = SmartMaintenance(config, SmApi(config.baseUrl, http), store, secrets)
+                sm.deviceFacts = device
                 sm.begin()
                 current = sm
                 sm
@@ -138,6 +143,33 @@ class SmartMaintenance private constructor(
             current?.addStep(type, message, data)
         }
 
+        /**
+         * The user signed in to your app, as support should see them in Care: your own id and a display name. Call it
+         * after sign-in (and when another user signs in on a shared device); errors from then on carry this user.
+         * [details] is optional: more that support should see, like `mapOf("role" to "Cashier")` (up to 12 short
+         * texts, never secrets).
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun setUser(id: String?, name: String? = null, details: Map<String, String>? = null) {
+            val u = buildMap<String, Any?> {
+                id?.let { put("id", it) }; name?.let { put("name", it) }
+                details?.takeIf { it.isNotEmpty() }?.let { put("details", LinkedHashMap(it)) }
+            }
+            current?.userChanged(u.ifEmpty { null })
+        }
+
+        /** After sign-out: errors no longer carry a user. */
+        @JvmStatic
+        fun clearUser() { current?.userChanged(null) }
+
+        /** A server or desktop JVM: the host's name and system. */
+        fun jvmDevice(): Map<String, String> = buildMap {
+            runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+            System.getProperty("os.name")?.let { put("os", it) }
+            System.getProperty("os.version")?.let { put("osVersion", it) }
+        }
+
         private inline fun quietly(body: () -> Unit) {
             try { body() } catch (e: Exception) { System.err.println("Smart Maintenance: $e") }
         }
@@ -197,7 +229,33 @@ class SmartMaintenance private constructor(
     fun steps(): List<Map<String, Any?>> = synchronized(steps) { steps.toList() }
     private val listeners = CopyOnWriteArrayList<SmSessionListener>()
 
+    internal var deviceFacts: Map<String, String> = emptyMap()
+    @Volatile private var user: Map<String, Any?>? = null
+    @Volatile private var userSaid = false // the app called setUser or clearUser: send it (null = signed out)
+
+    private fun userChanged(u: Map<String, Any?>?) {
+        user = u
+        userSaid = true
+        exec.execute { quietly { store.set("user", if (u == null) "" else Json.stringify(u)) } }
+        if (token != null) heartbeat() // Care shows the new user at once
+    }
+
+    /** The device (the app's name and serial win) and, once the app has said it, the user. */
+    private fun MutableMap<String, Any?>.putWho() {
+        val d = LinkedHashMap<String, String>(deviceFacts)
+        config.deviceName?.trim()?.takeIf { it.isNotEmpty() }?.let { d["name"] = it }
+        config.serial?.trim()?.takeIf { it.isNotEmpty() }?.let { d["serial"] = it }
+        val device = LinkedHashMap<String, Any?>(d.mapValues { (_, v) -> v.take(80) })
+        config.deviceDetails?.takeIf { it.isNotEmpty() }?.let { device["details"] = LinkedHashMap(it) }
+        put("device", device)
+        if (userSaid) put("user", user)
+    }
+
     private fun begin() {
+        store.get("user")?.let { saved ->
+            userSaid = true
+            user = if (saved.isEmpty()) null else Json.parseObject(saved)
+        }
         installationId = secrets.read("installationId") ?: ""
         if (installationId.isEmpty()) {
             installationId = newUuid() // random, once; never tied to the hardware
@@ -265,6 +323,7 @@ class SmartMaintenance private constructor(
         put("businessImpact", businessImpact)
         context?.let { put("context", cleanForSending(it)) }
         if (type in WITH_STEPS) steps().takeIf { it.isNotEmpty() }?.let { put("breadcrumbs", it) }
+        user?.let { put("user", it) }
     }
 
     @JvmOverloads
@@ -330,6 +389,7 @@ class SmartMaintenance private constructor(
                 config.version?.let { put("version", it) }
                 config.build?.let { put("build", it) }
                 put("sdkVersion", "android-$SDK_VERSION")
+                putWho()
             },
             boot,
         )
@@ -451,6 +511,7 @@ class SmartMaintenance private constructor(
                     put("health", health())
                     config.version?.let { put("version", it) }
                     config.build?.let { put("build", it) }
+                    putWho()
                 },
             )
             failures = 0

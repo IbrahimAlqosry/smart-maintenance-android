@@ -39,7 +39,7 @@ object SmartMaintenanceAndroid {
         return try {
             val app = context.applicationContext
             val store = SmStore(AndroidSql(app, "smart_maintenance.db"), config.queueBytes)
-            SmartMaintenance.start(config, store, AndroidSecrets(app), http)?.also { sm ->
+            SmartMaintenance.start(config, store, AndroidSecrets(app), http, deviceOf(app))?.also { sm ->
                 // Each screen the user opens is a step (the activity's class name, never what's on it)
                 (app as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
                     override fun onActivityResumed(a: Activity) = sm.addStep("screen", a.javaClass.simpleName)
@@ -55,6 +55,20 @@ object SmartMaintenanceAndroid {
             Log.w("SmartMaintenance", "did not start: $e")
             null
         }
+    }
+
+    /**
+     * What Care shows about this phone: its name (from Settings, Android 7.1 and later), maker, model and Android
+     * version. No hardware ids: Android 10 and later doesn't give apps the serial ([SmConfig.serial] is the app's own).
+     */
+    @JvmStatic
+    fun deviceOf(context: Context): Map<String, String> = buildMap {
+        runCatching { android.provider.Settings.Global.getString(context.contentResolver, "device_name") }.getOrNull()
+            ?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+        Build.MANUFACTURER?.takeIf { it.isNotBlank() }?.let { put("manufacturer", it.replaceFirstChar { c -> c.uppercase() }) }
+        Build.MODEL?.takeIf { it.isNotBlank() }?.let { put("model", it) }
+        put("os", "Android")
+        Build.VERSION.RELEASE?.let { put("osVersion", it) }
     }
 
     /** The app's versionName and versionCode, for [SmConfig.version] and [SmConfig.build]. */

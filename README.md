@@ -30,7 +30,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.1.0")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.2.0")
 }
 ```
 
@@ -57,6 +57,30 @@ class App : Application() {
     }
 }
 ```
+
+## The device and the signed-in user
+
+The SDK sends the device's name, maker, model and Android version on its own. Tell it who is signed in:
+
+```kotlin
+SmartMaintenance.setUser(user.id, user.fullName) // after sign-in
+SmartMaintenance.clearUser()                     // on sign-out
+```
+
+Add `deviceName = "Warehouse scanner 3"` or `serial = "ASSET-00417"` to `SmConfig` to set those yourself.
+
+Optional extra details, up to 12 short texts each, show next to the device and the user (never secrets: keys that
+look like them are dropped):
+
+```kotlin
+SmConfig(..., deviceDetails = mapOf("branch" to "Aden", "counter" to "3"))
+SmartMaintenance.setUser(user.id, user.fullName, mapOf("role" to "Cashier"))
+```
+
+Care shows the device and the user on the installation, on each error (with how many users an incident hit), in the
+session header and in the bug text sent to Work. Each error keeps the user who was signed in when it happened.
+Phones don't give apps their serial number, so `serial` is yours to give: an asset tag, or the serial from your device
+management. Leave it out if you have none.
 
 ## The customer code: from your backend
 
