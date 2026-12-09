@@ -14,6 +14,24 @@ Android apps (Kotlin or Java). It speaks the same protocol as the Flutter, web a
 
 Android 8.0 (API 26) or newer. No third-party dependencies.
 
+## Contents
+
+- [Install](#install)
+- [Start it](#start-it)
+- [Send the device data and the signed-in user](#send-the-device-data-and-the-signed-in-user)
+- [The customer code: from your backend](#the-customer-code-from-your-backend)
+- [Report](#report)
+- [Remote help: how a session works](#remote-help-how-a-session-works)
+- [Get help: the ready-made dialog](#get-help-the-ready-made-dialog)
+- [Get help: your own screen](#get-help-your-own-screen)
+- [Let support open your database (DB Studio)](#let-support-open-your-database-db-studio)
+- [Repairs (approved by a second admin)](#repairs-approved-by-a-second-admin)
+- [Stuck documents (offline sync)](#stuck-documents-offline-sync)
+- [App health](#app-health)
+- [All options](#all-options)
+- [Sign-out, kill switch and privacy](#sign-out-kill-switch-and-privacy)
+- [Tests](#tests)
+
 ## Install
 
 Two modules: `smart-maintenance-core` (plain Kotlin: protocol, queue, verifier, client) and `smart-maintenance` (the
@@ -195,46 +213,175 @@ SmartMaintenance.log("Sync started") // stays on the phone; support reads it onl
 Uncaught exceptions are reported as crashes (written before the app closes and sent on the next start); your own
 `UncaughtExceptionHandler` still runs.
 
-## Get help
+## Remote help: how a session works
+
+Support can only look at or act on the app inside a **help session the user starts**:
+
+1. **The user** taps your "Get help" button, ticks what support may do, picks how long (15, 30 or 60 minutes by
+   default), and gets an **8-digit code** (it works once, for 10 minutes).
+2. **Support**, in QosriStudio: **Care → Session → Help a user**, types the code and clicks **Take the session**
+   (two-step sign-in is required).
+3. **The user** sees who it is ("Mona from support asks to: …") and taps **Allow**. They can untick items first.
+4. **Support** runs commands under **Commands**: only what the user allowed and your app supports. Each command is
+   signed (Ed25519) and checked on the device (signature, this installation, expiry, what was allowed), and written to
+   a local journal before it runs, so it never runs twice. Answers show under the command; backups show with
+   **Open in DB Studio** and **Download**.
+5. Either side ends it: the user taps **Stop** (always visible), support clicks **End session**, or the time runs out.
+
+| The user allows | Command in QosriStudio | Who can run it | What your app adds |
+|---|---|---|---|
+| See the app's health (`health.read`) | `GET_APP_HEALTH` | any team member | nothing; add your own facts with `health` |
+| Read the app's recent logs (`logs.read`) | `GET_LOGS` | any team member | nothing; lines come from `log(...)` |
+| Run approved read-only checks on local data (`db.read`) | `QUERY_LOCAL_DATA` | any team member | `query` in a local data adapter |
+| Take a backup of the local data (`backup.create`) | `CREATE_BACKUP` | team admins | `backup` in a local data adapter |
+| Send stuck documents again (`sync.retry`) | `RETRY_DOCUMENT` | team admins | a sync adapter |
+| Run an approved repair (`repair.execute`) | `EXECUTE_REPAIR` | team admins, **approved by a second admin** | `repair` in a local data adapter |
+
+List every command your build supports in `capabilities`. The server never sends a command that isn't listed, and the
+"Get help" screen only offers what your app supports (health and logs are ticked by default; the user ticks the rest).
+
+**Limits:** a command expires 10 minutes after it's sent; its parameters are up to 4 KB and its answer up to 64 KB; a
+backup is up to 20 MB, uploaded in parts with a SHA-256 checksum, encrypted at rest and kept 7 days. Opening or
+downloading a backup needs two-step sign-in and is written to the audit log.
+
+## Get help: the ready-made dialog
 
 ```kotlin
-helpButton.setOnClickListener { SmHelp.show(activity) }
+helpButton.setOnClickListener { SmHelp.show(activity) }          // SmHelp.show(activity, listOf(10, 30)) for other times
 ```
 
-The dialog lets the user choose what support may do and for how long, shows the 8-digit code to read to support, asks
-before support starts, and keeps a **Stop** button visible the whole time. To build your own screen use
-`requestHelp`, `allow`, `stop` and `addSessionListener` on `SmartMaintenance.instance`.
+The dialog lets the user tick what support may do and for how long, shows the code, asks before support starts, and
+keeps a **Stop** button visible the whole time.
 
-## Your database in DB Studio
-
-If the app keeps its data in SQLite, let support look at it (with the user's consent, read-only, a copy):
+## Get help: your own screen
 
 ```kotlin
-SmConfig(…, capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "CREATE_BACKUP"), localData = SmSqliteBackup(context, "shop.db"))
+val sm = SmartMaintenance.instance ?: return
+sm.addSessionListener { s ->
+    // null, or s.state: requested (show s.code) → claimed (s.operatorName asks; show Allow) → active (until s.expiresAt)
+    // → revoked / closed / expired. Called on a background thread: post to the UI thread.
+    runOnUiThread { render(s) }
+}
+sm.requestHelp(listOf("health.read", "logs.read", "backup.create"), 30) { s, error -> /* show s?.code */ }
+sm.allow()                                    // the user taps Allow; sm.allow(listOf("health.read")) allows fewer
+sm.stop()                                     // the user taps Stop (keep it visible)
 ```
 
-In a help session where the user allowed "Take a backup of the local data", an admin runs Create a backup and taps
-**Open in DB Studio** in QosriStudio: the copy opens read-only on the admin's PC.
+Each call also returns a `Future`, for Java or blocking code.
 
-## More commands
+## Let support open your database (DB Studio)
 
-`GET_APP_HEALTH` and `GET_LOGS` work out of the box. For the others, pass an adapter and list the command in
-`capabilities`:
+If the app keeps its data in SQLite, `SmSqliteBackup` gives support a **read-only copy** (SQLite's backup, safe while the
+app writes) and runs only the checks you list:
 
 ```kotlin
 SmConfig(
-    …,
-    capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "QUERY_LOCAL_DATA", "CREATE_BACKUP", "RETRY_DOCUMENT"),
-    localData = object : SmLocalDataAdapter {
-        override fun query(queryId: String, params: Map<String, Any?>) = when (queryId) {
-            "unsent_invoices" -> SmOutcome.ok(mapOf("count" to db.countUnsent()))
-            else -> SmOutcome.failed("UNKNOWN_QUERY")
-        }
-        override fun backup(): ByteArray? = db.snapshot() // e.g. VACUUM INTO a temp file
-    },
-    sync = mySyncAdapter, // report() and retry(documentRef, documentType)
+    // …baseUrl, platform, enrol…
+    capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "QUERY_LOCAL_DATA", "CREATE_BACKUP"),
+    localData = SmSqliteBackup(
+        context, "shop.db",                                       // the name you gave SQLiteOpenHelper / Room
+        mapOf(
+            // QUERY_LOCAL_DATA: counts and references only, never customer content
+            "unsent_invoices" to { db ->
+                db.rawQuery("SELECT ref FROM invoices WHERE status <> 'posted'", null).use { c ->
+                    val refs = buildList { while (c.moveToNext()) add(c.getString(0)) }
+                    mapOf("count" to refs.size, "refs" to refs)
+                }
+            },
+        ),
+    ),
 )
 ```
+
+Then in a session: the user ticks **Take a backup of the local data**; an admin runs **Create a backup** and clicks
+**Open in DB Studio**: the copy opens read-only on the admin's PC. For **Read local data**, support types the check's id
+as parameters, like `{"queryId": "unsent_invoices"}`. Backups are up to 20 MB.
+
+## Repairs (approved by a second admin)
+
+A repair can change business data, so a **second admin approves it** in QosriStudio before the device gets it, and the
+user must have ticked **Run an approved repair**. Ship each repair with the app and refuse unknown ids:
+
+```kotlin
+localData = object : SmSqliteBackup(context, "shop.db") {
+    override fun repair(repairId: String, params: Map<String, Any?>): SmOutcome {
+        if (repairId != "FIX_NEGATIVE_STOCK") return SmOutcome.failed("UNKNOWN_REPAIR")
+        val fixed = shopDb.writableDatabase.update("stock", ContentValues().apply { put("qty", 0) }, "qty < 0", null)
+        return SmOutcome.ok(mapOf("fixed" to fixed))
+    }
+}
+```
+
+Add `"EXECUTE_REPAIR"` to `capabilities`. Support sends `{"repairId": "FIX_NEGATIVE_STOCK"}`. If the app can't tell
+whether a change was applied (it was interrupted), answer `SmOutcome.unknown("INTERRUPTED")`.
+
+## Stuck documents (offline sync)
+
+If your app saves documents offline and sends them later, Care's **Sync** tab shows the ones that failed, and support
+can send one again (**Send stuck documents again**). Your sync engine stays in charge:
+
+```kotlin
+sync = object : SmSyncAdapter {
+    override fun report(): SmSyncReport {
+        val failed = outbox.failed()
+        return SmSyncReport(
+            pendingCount = outbox.pendingCount(),
+            failedCount = failed.size,
+            lastSuccessAt = outbox.lastSuccessAt,              // java.time.Instant
+            documents = failed.map { SmSyncDocument(it.ref, "invoice", it.errorCode, dependsOn = it.dependsOn) },
+        )
+    }
+
+    // RETRY_DOCUMENT: send it again with the document's own fixed idempotency key, so it can't be posted twice
+    override fun retry(documentRef: String, documentType: String?): SmOutcome = when (outbox.send(documentRef)) {
+        SendResult.SENT -> SmOutcome.ok()
+        SendResult.REJECTED -> SmOutcome.failed("REJECTED")
+        SendResult.NO_ANSWER -> SmOutcome.unknown("NO_ANSWER")  // it may have arrived: check before trying again
+    }
+},
+capabilities = listOf(/* … */ "RETRY_DOCUMENT"),
+```
+
+The report goes with every heartbeat; call `SmartMaintenance.instance?.reportSync()` after each sync run so Care is up
+to date. A document whose `dependsOn` documents still fail can't be retried before them.
+
+## App health
+
+`GET_APP_HEALTH` sends the app version, queue size and storage. Add your own facts (counts, states, never customer
+content):
+
+```kotlin
+health = SmHealth { mapOf("pendingInvoices" to outbox.pendingCount(), "lastSync" to outbox.lastSuccessAt?.toString()) },
+```
+
+## All options
+
+| `SmConfig` | Default | What it does |
+|---|---|---|
+| `baseUrl` | (required) | `https://qosristudio-site.vercel.app/api/sm` |
+| `platform` | (required) | `android` |
+| `enrol` | (required) | `SmEnrol`: returns an enrolment token from your backend, or null until the user signs in (background thread) |
+| `mode` | `online` | `online`, `offline` or `hybrid`: how your app works, shown in Care |
+| `version`, `build` | none | `SmartMaintenanceAndroid.appVersion(context)` gives both |
+| `capabilities` | health, logs | The commands this build supports (see the table above) |
+| `localData` | none | `SmLocalDataAdapter` (or `SmSqliteBackup`): approved queries, backup, repairs |
+| `sync` | none | `SmSyncAdapter`: stuck documents |
+| `health` | none | `SmHealth`: your own facts for `GET_APP_HEALTH` |
+| `deviceName`, `serial`, `deviceDetails` | none | The device data Care shows (see above) |
+| `queueBytes` | 20 MB | The offline queue's size; the least important events go first when it's full |
+| `captureUncaught` | true | Report uncaught exceptions as crashes (your own handler still runs) |
+
+## Sign-out, kill switch and privacy
+
+- **Sign-out:** call `clearUser()`, and `signOut()` on the instance to forget the installation's token (the
+  installation id stays). After the next sign-in the SDK asks your `enrol` callback for a new enrolment token.
+- **Kill switch:** switching the app off in QosriStudio (**Care → Apps & customers**) stops all sending at once; the
+  SDK checks again with each heartbeat. Your app keeps working.
+- **Never sent:** keys that look like secrets (`password`, `token`, `apiKey`, `card`, `cvv`, `iban`, `otp`…) and
+  values that look like tokens, JWTs or card numbers are removed on the device, and again on the server. Send
+  references and error codes, not customer content.
+- **Nothing runs without the user:** support has no access outside a session the user started and allowed, and the
+  user can stop it at any time.
 
 ## Tests
 
