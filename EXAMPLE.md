@@ -1,14 +1,30 @@
 # Example: a native Android test app
 
-A small Kotlin app that tries every Care feature, like the Flutter demo app:
-- setup (app key and customer code);
-- device data and a test user (with a PIN field support never sees);
-- steps, caught errors, business failures and crashes;
-- an invoices screen on the app's own SQLite database, which support can query and back up into DB Studio;
+A Kotlin app that tries every Care feature, like the Flutter demo app. **The whole project is in [`example/`](example/)**:
+open this repo in Android Studio and run the **example** configuration, or install the ready APK (below).
+
+What it has:
+- **Setup:** the app key and customer code (checked with the server), and optional device name, serial and branch;
+- **a test user** to sign in and out, with a PIN field support never sees;
+- **errors:** a caught error, a business failure and an uncaught crash;
+- **an invoices screen** on the app's own SQLite database: posting fails on purpose; support can run approved checks on
+  it and open a backup in DB Studio;
 - **Get help**, including watching and controlling the screen.
 
-Screen sharing needs SDK **0.3.0**. With 0.2.0 everything else works: remove `SCREEN_VIEW` and `SCREEN_CONTROL` from
-`capabilities`.
+**Ready APK:** every push builds it. On GitHub: **Actions → CI → the latest run → Artifacts → `sm-demo-android`**
+(unzip it, then install `example-release.apk`).
+
+**Build it yourself:** `./gradlew :example:assembleDebug` (needs the Android SDK), or **Run** in Android Studio.
+
+The project builds against this repo's SDK source. In your own app, use the published library instead:
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement { repositories { google(); mavenCentral(); maven("https://jitpack.io") } }
+
+// app/build.gradle.kts
+implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.0")
+```
 
 ## Flutter demo → native Android: the same features
 
@@ -45,363 +61,44 @@ Screen sharing needs SDK **0.3.0**. With 0.2.0 everything else works: remove `SC
 5. **Support** opens **Care → Session**, types the code, **Take the session**, then **Watch the screen**. The app
    shows a red banner with **Stop** while support watches.
 
-## Files
+## The files
 
-### `settings.gradle.kts`
+| File | What it shows |
+|---|---|
+| [`example/build.gradle.kts`](example/build.gradle.kts) | The app module (minSdk 26) and the SDK dependency |
+| [`AndroidManifest.xml`](example/src/main/AndroidManifest.xml) | `INTERNET`, the `Application` class, two activities |
+| [`DemoApp.kt`](example/src/main/kotlin/com/example/smdemo/DemoApp.kt) | Starts Care once for the whole app: `SmConfig`, enrolment, the capabilities (screen sharing included), local data, health, device data; signs the saved test user back in |
+| [`ShopDb.kt`](example/src/main/kotlin/com/example/smdemo/ShopDb.kt) | The app's SQLite database, and `ShopData` (`SmSqliteBackup`): the approved checks `unsent_invoices` and `invoice_count`, and the backup for DB Studio |
+| [`MainActivity.kt`](example/src/main/kotlin/com/example/smdemo/MainActivity.kt) | Setup (then `attach(this)` for screen sharing), the test user (`setUser` / `clearUser`, the PIN field), the error buttons (`capture`, `trackBusinessEvent`, a crash), steps, and **Get help** (`SmHelp.show`) |
+| [`InvoicesActivity.kt`](example/src/main/kotlin/com/example/smdemo/InvoicesActivity.kt) | A second screen (a step by itself); **Post** fails with steps (`tap`, `http`) and a business error |
+| [`Ui.kt`](example/src/main/kotlin/com/example/smdemo/Ui.kt) | Cards, rows and buttons drawn in code (no layouts or libraries): not part of Care |
+| [`DemoAppTest.kt`](example/src/test/kotlin/com/example/smdemo/DemoAppTest.kt) | Robolectric: the setup screen, the invoices screen, and support's checks |
 
-```kotlin
-pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-dependencyResolutionManagement {
-    repositories { google(); mavenCentral(); maven("https://jitpack.io") }
-}
-rootProject.name = "SmDemoAndroid"
-include(":app")
-```
-
-### `app/build.gradle.kts`
-
-```kotlin
-plugins {
-    id("com.android.application")
-    kotlin("android")
-}
-
-android {
-    namespace = "com.example.smdemo"
-    compileSdk = 35
-    defaultConfig {
-        applicationId = "com.example.smdemo"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
-    }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-}
-kotlin { jvmToolchain(17) }
-
-dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.0") // 0.2.0 without screen sharing
-}
-```
-
-### `app/src/main/AndroidManifest.xml`
-
-```xml
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.INTERNET" />
-    <application android:name=".DemoApp" android:label="SM demo (Android)" android:theme="@android:style/Theme.Material.Light.DarkActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-        <activity android:name=".InvoicesActivity" android:label="Invoices" />
-    </application>
-</manifest>
-```
-
-### `DemoApp.kt`: starts Care once for the whole app
+The key lines, in `DemoApp.kt`:
 
 ```kotlin
-package com.example.smdemo
-
-import android.app.Application
-import android.content.Context
-import io.github.ibrahimalqosry.smartmaintenance.SmConfig
-import io.github.ibrahimalqosry.smartmaintenance.SmEnrol
-import io.github.ibrahimalqosry.smartmaintenance.SmHealth
-import io.github.ibrahimalqosry.smartmaintenance.android.SmartMaintenanceAndroid
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-
-class DemoApp : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        startCare(this)
-    }
-
-    companion object {
-        const val SERVER = "https://qosristudio-site.vercel.app/api/sm"
-        fun prefs(c: Context) = c.getSharedPreferences("demo", Context.MODE_PRIVATE)
-
-        /** Starts the SDK once the demo is set up (app key + customer code). Safe to call again: it returns the running one. */
-        fun startCare(app: Application) {
-            val p = prefs(app)
-            val appKey = p.getString("appKey", null)?.takeIf { it.isNotBlank() } ?: return
-            val tenant = p.getString("tenant", "ACME")!!
-            val shop = ShopDb.get(app)
-            val (version, build) = SmartMaintenanceAndroid.appVersion(app)
-            SmartMaintenanceAndroid.start(app, SmConfig(
-                baseUrl = SERVER,
-                platform = "android",
-                // Normally YOUR backend returns this token after the user signs in. The demo asks Care directly with
-                // the app key, which a real app must never ship.
-                enrol = SmEnrol { enrolToken(appKey, tenant) },
-                mode = "offline",
-                version = version,
-                build = build,
-                capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "QUERY_LOCAL_DATA", "CREATE_BACKUP", "SCREEN_VIEW", "SCREEN_CONTROL"),
-                localData = ShopData(app),
-                health = SmHealth { mapOf("invoices" to shop.count(), "unsent" to shop.unsent().size) },
-                deviceName = p.getString("deviceName", null)?.takeIf { it.isNotBlank() },
-                serial = p.getString("serial", null)?.takeIf { it.isNotBlank() },
-                deviceDetails = p.getString("branch", null)?.takeIf { it.isNotBlank() }?.let { mapOf("branch" to it) },
-            ))
-        }
-
-        /** Runs on the SDK's background thread, so blocking here is fine. */
-        private fun enrolToken(appKey: String, tenant: String): String? = try {
-            val c = URL("$SERVER/enroll_token").openConnection() as HttpURLConnection
-            c.requestMethod = "POST"
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("X-SM-App-Key", appKey)
-            c.outputStream.use { it.write(JSONObject(mapOf("tenantCode" to tenant)).toString().toByteArray()) }
-            if (c.responseCode == 200) JSONObject(c.inputStream.bufferedReader().readText()).optString("token").ifBlank { null } else null
-        } catch (_: Exception) { null }
-    }
-}
+SmartMaintenanceAndroid.start(app, SmConfig(
+    baseUrl = "https://qosristudio-site.vercel.app/api/sm",
+    platform = "android",
+    enrol = SmEnrol { enrolToken(appKey, tenant) },   // pilot only: a real app gets the token from its backend
+    capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "QUERY_LOCAL_DATA", "CREATE_BACKUP", "SCREEN_VIEW", "SCREEN_CONTROL"),
+    localData = ShopData(app),
+    // …version, health, device name, serial, branch
+))
 ```
 
-### `ShopDb.kt`: the app's own SQLite database, and what support may read
+and in `MainActivity.kt`, after Care starts from the setup screen:
 
 ```kotlin
-package com.example.smdemo
-
-import android.content.ContentValues
-import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
-import io.github.ibrahimalqosry.smartmaintenance.SmOutcome
-import io.github.ibrahimalqosry.smartmaintenance.android.SmSqliteBackup
-
-class ShopDb private constructor(c: Context) : SQLiteOpenHelper(c, NAME, null, 1) {
-    companion object {
-        const val NAME = "demo_shop.db"
-        @Volatile private var one: ShopDb? = null
-        fun get(c: Context) = one ?: synchronized(this) { one ?: ShopDb(c.applicationContext).also { one = it } }
-    }
-
-    data class Invoice(val ref: String, val customer: String, val total: Double, val status: String)
-
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE invoices (ref TEXT PRIMARY KEY, customer TEXT, total REAL, status TEXT)")
-        db.execSQL("CREATE TABLE post_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT, at TEXT, error TEXT)")
-        listOf(
-            Invoice("INV-1001", "Al Noor Market", 1250.0, "posted"),
-            Invoice("INV-1002", "Sahara Foods", 830.5, "posted"),
-            Invoice("INV-1003", "Blue Sea Trading", 410.0, "draft"),
-            Invoice("INV-1004", "Green Valley", 2290.0, "draft"),
-            Invoice("INV-1005", "City Pharmacy", 615.75, "failed"),
-        ).forEach { i ->
-            db.insert("invoices", null, ContentValues().apply {
-                put("ref", i.ref); put("customer", i.customer); put("total", i.total); put("status", i.status)
-            })
-        }
-    }
-
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
-
-    fun all(): List<Invoice> = readableDatabase.rawQuery("SELECT ref, customer, total, status FROM invoices ORDER BY ref", null).use { c ->
-        buildList { while (c.moveToNext()) add(Invoice(c.getString(0), c.getString(1), c.getDouble(2), c.getString(3))) }
-    }
-    fun count(): Int = readableDatabase.rawQuery("SELECT count(*) FROM invoices", null).use { it.moveToFirst(); it.getInt(0) }
-    fun unsent(): List<String> = all().filter { it.status != "posted" }.map { it.ref }
-    fun postFailed(ref: String, error: String) {
-        writableDatabase.execSQL("UPDATE invoices SET status = 'failed' WHERE ref = ?", arrayOf(ref))
-        writableDatabase.execSQL("INSERT INTO post_attempts (ref, at, error) VALUES (?, datetime('now'), ?)", arrayOf(ref, error))
-    }
-}
-
-/** What support may do with the local data, only in a help session the user allowed:
- *  QUERY_LOCAL_DATA {"queryId":"unsent_invoices"} or {"queryId":"invoice_count"}, and CREATE_BACKUP (opens in DB Studio). */
-class ShopData(context: Context) : SmSqliteBackup(context, ShopDb.NAME, mapOf(
-    "unsent_invoices" to { db ->
-        db.rawQuery("SELECT ref FROM invoices WHERE status <> 'posted' ORDER BY ref", null).use { c ->
-            val refs = buildList { while (c.moveToNext()) add(c.getString(0)) }
-            mapOf("count" to refs.size, "refs" to refs) // references only, never customer content
-        }
-    },
-    "invoice_count" to { db -> db.rawQuery("SELECT count(*) FROM invoices", null).use { it.moveToFirst(); mapOf("count" to it.getInt(0)) } },
-)) {
-    override fun query(queryId: String, params: Map<String, Any?>): SmOutcome {
-        val r = super.query(queryId, params)
-        // An unknown id says which ones exist, so support sees what to put in Parameters
-        return if (r.code == "UNKNOWN_QUERY") SmOutcome.failed("UNKNOWN_QUERY", mapOf("queries" to listOf("unsent_invoices", "invoice_count"))) else r
-    }
-}
-```
-
-### `MainActivity.kt`: setup, test user, errors, Get help
-
-```kotlin
-package com.example.smdemo
-
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.Intent
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.text.InputType
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
-import io.github.ibrahimalqosry.smartmaintenance.SmartMaintenance
-import io.github.ibrahimalqosry.smartmaintenance.android.SmHelp
-import io.github.ibrahimalqosry.smartmaintenance.android.SmScreenAndroid
-
-class MainActivity : Activity() {
-    private lateinit var list: LinearLayout
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
-        setContentView(ScrollView(this).apply { addView(list) })
-    }
-
-    override fun onResume() {
-        super.onResume()
-        render()
-    }
-
-    private fun render() {
-        list.removeAllViews()
-        val sm = SmartMaintenance.instance
-        if (sm == null) return setup()
-        list.addView(TextView(this).apply {
-            textSize = 15f
-            text = "Care is running\nInstallation: ${sm.installationId.take(8)}…\nOffers: ${sm.capabilities.joinToString()}"
-        })
-        button("Sign in as a test user") { signIn() }
-        button("Open the invoices screen") { startActivity(Intent(this, InvoicesActivity::class.java)) }
-        button("Report an error") {
-            try {
-                throw IllegalStateException("Demo: invoice total doesn't match its lines")
-            } catch (e: Exception) {
-                SmartMaintenance.capture(e, module = "Sales", operation = "PostInvoice", errorCode = "TOTAL_MISMATCH",
-                    businessImpact = "blocking", context = mapOf("ref" to "INV-1003"))
-            }
-            sm.flush()
-            toast("Error sent: look in Care → Incidents")
-        }
-        button("Report a business failure") {
-            SmartMaintenance.trackBusinessEvent("PostInvoice", module = "Sales", errorCode = "PERIOD_CLOSED",
-                message = "The posting period is closed")
-            sm.flush()
-            toast("Business failure sent")
-        }
-        button("Crash the app (sent when it opens again)") {
-            Handler(Looper.getMainLooper()).post { throw RuntimeException("Demo: uncaught crash") }
-        }
-        button("Get help") { SmHelp.show(this) } // the user picks what support may do (incl. the screen), reads the code
-        button("Change the setup") { DemoApp.prefs(this).edit().clear().apply(); toast("Restart the app to set it up again") }
-    }
-
-    /** First run: the app key and customer code from Care → Apps & customers, and optional device data. */
-    private fun setup() {
-        val p = DemoApp.prefs(this)
-        list.addView(TextView(this).apply { text = "Set up the demo"; textSize = 20f })
-        val key = field("App key (smk_…)", p.getString("appKey", ""))
-        val tenant = field("Customer code", p.getString("tenant", "ACME"))
-        val name = field("Device name (optional)", p.getString("deviceName", ""))
-        val serial = field("Serial or asset tag (optional)", p.getString("serial", ""))
-        val branch = field("Branch (optional)", p.getString("branch", ""))
-        button("Start") {
-            if (!key.text.startsWith("smk_")) return@button toast("Paste the app key from Care → Apps & customers")
-            p.edit().putString("appKey", key.text.toString().trim()).putString("tenant", tenant.text.toString().trim())
-                .putString("deviceName", name.text.toString()).putString("serial", serial.text.toString())
-                .putString("branch", branch.text.toString()).apply()
-            DemoApp.startCare(application)
-            // Started from this screen: let screen sharing see it (activities opened later are followed by themselves)
-            (SmartMaintenance.instance?.screenHost as? SmScreenAndroid)?.attach(this)
-            render()
-        }
-    }
-
-    /** Who is signed in, as support sees them. The PIN field is never sent, and is black in support's picture. */
-    private fun signIn() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 16, 48, 0) }
-        val id = EditText(this).apply { hint = "User id"; setText("42") }
-        val name = EditText(this).apply { hint = "Name"; setText("Mona Adel") }
-        val role = EditText(this).apply { hint = "Role (optional)"; setText("Cashier") }
-        val pin = EditText(this).apply { hint = "PIN (hidden from support)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD }
-        listOf(id, name, role, pin).forEach { box.addView(it) }
-        AlertDialog.Builder(this).setTitle("Sign in as a test user").setView(box)
-            .setPositiveButton("Sign in") { _, _ ->
-                SmartMaintenance.setUser(id.text.toString(), name.text.toString(),
-                    role.text.toString().takeIf { it.isNotBlank() }?.let { mapOf("role" to it) })
-                SmartMaintenance.step("Signed in", type = "auth")
-                toast("Signed in: Care shows this user on errors and sessions")
-            }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun field(hint: String, value: String?) = EditText(this).apply { this.hint = hint; setText(value ?: "") }.also { list.addView(it) }
-    private fun button(title: String, onClick: () -> Unit) = list.addView(Button(this).apply {
-        text = title
-        setOnClickListener { SmartMaintenance.step("Tapped \"$title\"", type = "tap"); onClick() } // each tap is a step
-    })
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-}
-```
-
-### `InvoicesActivity.kt`: a second screen (a step) with a failing post
-
-```kotlin
-package com.example.smdemo
-
-import android.app.Activity
-import android.os.Bundle
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import io.github.ibrahimalqosry.smartmaintenance.SmartMaintenance
-
-class InvoicesActivity : Activity() {
-    private lateinit var list: LinearLayout
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
-        setContentView(ScrollView(this).apply { addView(list) })
-        render()
-    }
-
-    private fun render() {
-        list.removeAllViews()
-        val shop = ShopDb.get(this)
-        for (i in shop.all()) {
-            list.addView(TextView(this).apply { textSize = 16f; text = "${i.ref} · ${i.customer}\n${"%.2f".format(i.total)} · ${i.status}" })
-            if (i.status != "posted") list.addView(Button(this).apply {
-                text = "Post ${i.ref}"
-                setOnClickListener {
-                    SmartMaintenance.step("Tapped Post ${i.ref}", type = "tap")
-                    // The demo's server always refuses: the error goes to Care with the steps before it
-                    shop.postFailed(i.ref, "CUSTOMER_CREDIT_LIMIT")
-                    SmartMaintenance.trackBusinessEvent("PostInvoice", module = "Sales", errorCode = "CUSTOMER_CREDIT_LIMIT",
-                        message = "Posting ${i.ref} was refused: credit limit reached", context = mapOf("ref" to i.ref))
-                    SmartMaintenance.instance?.flush()
-                    render()
-                }
-            })
-        }
-    }
-}
+(SmartMaintenance.instance?.screenHost as? SmScreenAndroid)?.attach(this)
 ```
 
 ## Try it
 
 1. In QosriStudio, **Care → Apps & customers**: copy the app key and the customer code.
-2. Run the app, paste them, and tap **Start**.
-3. **Sign in as a test user**, **Report an error**, and **Post** an invoice: each shows in **Care → Incidents** with
+2. Run the app (or install the APK), paste them, and tap **Start**. Optionally give the device a name, serial and branch.
+3. **Sign in**, **Report an error**, **Report a business failure**, **Cause an uncaught error** (open the app again), and
+   **Post** an invoice on the invoices screen: each shows in **Care → Incidents** with
    the device, the user and the steps before it.
 4. **Get help**: tick what support may do (including the two screen options) and read the code. In Care, type it and
    **Take the session**; in the app tap **Allow**. Support can now:
