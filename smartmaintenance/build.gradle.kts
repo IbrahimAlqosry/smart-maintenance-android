@@ -46,3 +46,8 @@ afterEvaluate {
         }
     }
 }
+
+// Show the whole failure (message and stack) in CI logs, not just the exception's name
+tasks.withType<Test>().configureEach {
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+}
