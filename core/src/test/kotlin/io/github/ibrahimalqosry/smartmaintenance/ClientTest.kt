@@ -202,6 +202,55 @@ class ClientTest {
     }
 
     @Test
+    fun `screen sharing sends pictures only while support watches and the screen changed, and plays inputs only with control`() {
+        var watching = false
+        var inputs: List<Map<String, Any?>> = emptyList()
+        var scopes = listOf("screen.view", "screen.control")
+        val fake = Fake { c ->
+            when (c.action) {
+                "register" -> register(c)
+                "heartbeat" -> 200 to mapOf("session" to "s1")
+                "session_get" -> 200 to mapOf("session" to mapOf("id" to "s1", "state" to "active", "scopes" to scopes, "minutes" to 30))
+                "commands" -> 200 to mapOf("commands" to emptyList<Any>())
+                "screen" -> 200 to mapOf("watching" to watching, "control" to true, "inputs" to inputs.also { inputs = emptyList() }, "state" to "active")
+                else -> 200 to emptyMap()
+            }
+        }
+        val s = start(fake, caps = listOf("GET_APP_HEALTH", "SCREEN_VIEW", "SCREEN_CONTROL"))
+        assertEquals(listOf("GET_APP_HEALTH"), s.capabilities, "no screen sharing without a host")
+        var picture = "AAAA"
+        val played = CopyOnWriteArrayList<Map<String, Any?>>()
+        val banner = CopyOnWriteArrayList<String>()
+        s.screenHost = object : SmScreenHost {
+            override fun capture(maxWidth: Int) = SmFrame(picture, "image/png", maxWidth, 780)
+            override fun play(input: Map<String, Any?>) { played.add(input) }
+            override fun status(watching: Boolean, control: Boolean, onStop: Runnable) { banner.add("$watching/$control") }
+        }
+        assertEquals(listOf("GET_APP_HEALTH", "SCREEN_VIEW", "SCREEN_CONTROL"), s.capabilities)
+        s.heartbeat().get(5, TimeUnit.SECONDS)
+        until("asked whether anyone watches") { fake.of("screen").isNotEmpty() }
+        assertTrue(fake.of("screen").none { it.body.containsKey("frame") }, "no picture while nobody watches")
+        watching = true
+        until("a picture") { fake.of("screen").any { it.body["frame"] == "AAAA" } }
+        Thread.sleep(1600)
+        assertEquals(1, fake.of("screen").count { it.body.containsKey("frame") }, "the same screen isn't sent again")
+        assertTrue("true/true" in banner)
+        picture = "BBBB"
+        inputs = listOf(mapOf("t" to "tap", "x" to 0.5, "y" to 0.5))
+        until("the new picture and the tap") { fake.of("screen").any { it.body["frame"] == "BBBB" } && played.isNotEmpty() }
+        assertEquals("tap", played[0]["t"])
+        // The user allowed watching only: inputs are not played even if the server sent some
+        scopes = listOf("screen.view")
+        s.heartbeat().get(5, TimeUnit.SECONDS)
+        until("the new scopes") { s.session?.scopes == listOf("screen.view") }
+        inputs = listOf(mapOf("t" to "key", "key" to "back"))
+        until("asked again") { inputs.isEmpty() }
+        Thread.sleep(800)
+        assertEquals(1, played.size)
+        assertTrue("true/false" in banner)
+    }
+
+    @Test
     fun `signed commands run once in an active session and bad ones are refused with a reason`() {
         val vectors = Json.parseObject(testVectors().readText())
         val cases = vectors["cases"].asList()!!.map { it.asMap()!! }

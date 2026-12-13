@@ -197,6 +197,11 @@ class SmartMaintenance private constructor(
     private var heartbeatTimer: ScheduledFuture<*>? = null
     private var flushTimer: ScheduledFuture<*>? = null
     private var fastTimer: ScheduledFuture<*>? = null
+    private var screenTimer: ScheduledFuture<*>? = null
+
+    /** Set by the platform (the Android module does it in `SmartMaintenanceAndroid.start`) to offer screen sharing. */
+    @Volatile
+    var screenHost: SmScreenHost? = null
 
     @Volatile
     private var closed = false
@@ -530,6 +535,7 @@ class SmartMaintenance private constructor(
             when (it) {
                 "RETRY_DOCUMENT" -> config.sync != null
                 "QUERY_LOCAL_DATA", "CREATE_BACKUP", "EXECUTE_REPAIR" -> config.localData != null
+                "SCREEN_VIEW", "SCREEN_CONTROL" -> screenHost != null
                 else -> SM_COMMAND_SCOPES.containsKey(it)
             }
         }
@@ -625,6 +631,7 @@ class SmartMaintenance private constructor(
     private fun endFast() {
         fastTimer?.cancel(false)
         fastTimer = null
+        screenOff()
     }
 
     private fun tick() {
@@ -640,8 +647,72 @@ class SmartMaintenance private constructor(
         } catch (_: Exception) {}
         val now = session
         if (now == null || !now.open) return endFast()
-        if (now.state == "active") pollNow()
+        if (now.state == "active") {
+            if ("screen.view" in now.scopes && "SCREEN_VIEW" in capabilities) screenOn() else screenOff()
+            pollNow()
+        } else screenOff()
     }
+
+    // ---------------------------------------------------------------- screen sharing
+
+    private var watching = false
+    private var lastFrame: String? = null
+    private var lastScreenCall = 0L
+    private var screenWidth = 320
+
+    // Every 0.4 s while support watches (a picture only when the screen changed); every 2 s otherwise, just to ask
+    private fun screenOn() {
+        if (screenTimer?.isDone == false || closed) return
+        screenTimer = exec.scheduleWithFixedDelay({ screenTick() }, 0, 400, TimeUnit.MILLISECONDS)
+    }
+
+    private fun screenOff() {
+        screenTimer?.cancel(false)
+        screenTimer = null
+        watching = false
+        lastFrame = null
+        try { screenHost?.status(false, false) {} } catch (_: Exception) {}
+    }
+
+    private fun screenTick() {
+        val s = session ?: return
+        val host = screenHost ?: return
+        if (closed || s.state != "active" || "screen.view" !in s.scopes) return
+        if (!watching && System.currentTimeMillis() - lastScreenCall < 2000) return
+        try {
+            val body = linkedMapOf<String, Any?>("sessionId" to s.id)
+            var hash: String? = null
+            if (watching) {
+                val f = try { host.capture(screenWidth) } catch (_: Exception) { null }
+                if (f != null) {
+                    hash = sha256(f.base64)
+                    if (hash != lastFrame) body += mapOf("frame" to f.base64, "mime" to f.mime, "w" to f.width, "h" to f.height)
+                }
+            }
+            lastScreenCall = System.currentTimeMillis()
+            val r = call("screen", body)
+            if (body.containsKey("frame")) lastFrame = hash
+            val now = r["watching"] == true
+            val width = r["width"].asInt() ?: 320
+            if (width != screenWidth) lastFrame = null // support switched Fast / Sharp
+            screenWidth = width
+            if (now && !watching) lastFrame = null // someone opened the viewer: send the screen as it is now
+            watching = now
+            // Control needs both: the server says so and the user allowed it on this device
+            val control = r["control"] == true && "screen.control" in s.scopes && "SCREEN_CONTROL" in capabilities
+            host.status(now, control) { stop() }
+            val inputs = r["inputs"].asList()?.mapNotNull { it.asMap() }.orEmpty()
+            if (control && inputs.isNotEmpty()) {
+                inputs.forEach { e -> try { host.play(e) } catch (_: Exception) {} }
+                exec.schedule({ screenTick() }, 150, TimeUnit.MILLISECONDS) // show support the result at once
+            }
+            if (r["state"] != null && r["state"] != "active") tick()
+        } catch (e: Exception) {
+            System.err.println("Smart Maintenance: screen: $e")
+        }
+    }
+
+    private fun sha256(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
     // ---------------------------------------------------------------- commands
 

@@ -40,6 +40,8 @@ object SmartMaintenanceAndroid {
             val app = context.applicationContext
             val store = SmStore(AndroidSql(app, "smart_maintenance.db"), config.queueBytes)
             SmartMaintenance.start(config, store, AndroidSecrets(app), http, deviceOf(app))?.also { sm ->
+                // Screen sharing in help sessions, when the app offers it (SCREEN_VIEW / SCREEN_CONTROL)
+                if ("SCREEN_VIEW" in config.capabilities && app is Application) sm.screenHost = SmScreenAndroid(app)
                 // Each screen the user opens is a step (the activity's class name, never what's on it)
                 (app as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
                     override fun onActivityResumed(a: Activity) = sm.addStep("screen", a.javaClass.simpleName)

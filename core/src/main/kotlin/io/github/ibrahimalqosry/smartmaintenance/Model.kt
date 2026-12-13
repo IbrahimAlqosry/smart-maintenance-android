@@ -3,7 +3,7 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.2.0"
+const val SDK_VERSION = "0.3.0"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
@@ -15,6 +15,13 @@ val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
     "EXECUTE_REPAIR" to "repair.execute",
 )
 
+/** Screen sharing, offered while a [SmScreenHost] is set (the Android module sets one): support sees this app, and
+ *  with control taps and types in it. */
+val SM_SCREEN_SCOPES: Map<String, String> = linkedMapOf(
+    "SCREEN_VIEW" to "screen.view",
+    "SCREEN_CONTROL" to "screen.control",
+)
+
 /** What the user can allow, with the words shown in the "Get help" screen. */
 val SM_SCOPE_TEXT: Map<String, String> = linkedMapOf(
     "health.read" to "See the app’s health (version, storage, queue)",
@@ -23,6 +30,8 @@ val SM_SCOPE_TEXT: Map<String, String> = linkedMapOf(
     "backup.create" to "Take a backup of the local data",
     "sync.retry" to "Send stuck documents again",
     "repair.execute" to "Run an approved repair",
+    "screen.view" to "See this app’s screen (passwords stay hidden)",
+    "screen.control" to "Tap and type in this app for me",
 )
 
 class SmConfig @JvmOverloads constructor(
@@ -162,6 +171,29 @@ data class SmSession(
     val operatorName: String? = null,
 ) {
     val open: Boolean get() = state == "requested" || state == "claimed" || state == "active"
+}
+
+/** One picture of the app: PNG or JPEG bytes in base64, already with password fields and private views painted black. */
+class SmFrame(val base64: String, val mime: String, val width: Int, val height: Int)
+
+/**
+ * What the platform does for screen sharing. The Android module provides one ([SmartMaintenance.screenHost]); the
+ * SDK calls it on its own thread, about once a second while support watches.
+ */
+interface SmScreenHost {
+    /** A picture of the app as it is now, at most [maxWidth] pixels wide (support picks Fast, 320, or Sharp, 540; smaller
+     *  is quicker), or null if there is nothing to show. */
+    fun capture(maxWidth: Int): SmFrame?
+
+    /**
+     * Plays one input from support. `t` is tap / long_press {x, y}, scroll {x, y, dy}, text {text} or key {key: back,
+     * enter, backspace}. x, y and dy are fractions of the picture (0..1; dy -1..1, positive drags down). Never type into
+     * a password field.
+     */
+    fun play(input: Map<String, Any?>)
+
+    /** Show (or hide) the "Support can see this app" banner with a Stop button that calls [onStop]. */
+    fun status(watching: Boolean, control: Boolean, onStop: Runnable)
 }
 
 fun interface SmSessionListener {

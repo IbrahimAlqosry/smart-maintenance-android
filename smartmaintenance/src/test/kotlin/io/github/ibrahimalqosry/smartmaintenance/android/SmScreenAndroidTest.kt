@@ -1,0 +1,80 @@
+package io.github.ibrahimalqosry.smartmaintenance.android
+
+import android.app.Activity
+import android.os.Looper
+import android.text.InputType
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SmScreenAndroidTest {
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    @Test
+    fun `support's taps, typing, Backspace and Back are played in the app, never into a password field`() {
+        val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
+        val ctl = Robolectric.buildActivity(Activity::class.java).setup()
+        val a = ctl.get()
+        var clicks = 0
+        val post = Button(a).apply { text = "Post"; setOnClickListener { clicks++ } }
+        val name = EditText(a)
+        val pin = EditText(a).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        a.setContentView(LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(post, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 200))
+            addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 150))
+            addView(pin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 150))
+        })
+        idle()
+        val root = a.window.decorView
+        val at = IntArray(2).also { post.getLocationInWindow(it) }
+        host.play(mapOf("t" to "tap", "x" to (at[0] + post.width / 2f) / root.width, "y" to (at[1] + post.height / 2f) / root.height))
+        idle()
+        assertEquals(1, clicks)
+
+        name.requestFocus()
+        host.play(mapOf("t" to "text", "text" to "Mona"))
+        host.play(mapOf("t" to "key", "key" to "backspace"))
+        idle()
+        assertEquals("Mon", name.text.toString())
+
+        assertTrue(SmScreenAndroid.isPassword(pin))
+        assertFalse(SmScreenAndroid.isPassword(name))
+        pin.requestFocus()
+        host.play(mapOf("t" to "text", "text" to "1234"))
+        idle()
+        assertEquals("support never types into a password field", "", pin.text.toString())
+
+        host.play(mapOf("t" to "key", "key" to "back"))
+        idle()
+        assertTrue(a.isFinishing)
+    }
+
+    @Test
+    fun `a banner with Stop shows while support watches`() {
+        val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
+        Robolectric.buildActivity(Activity::class.java).setup()
+        var stopped = false
+        host.status(true, true) { stopped = true }
+        idle()
+        assertEquals("Support can see and control this app", host.bannerShown())
+        host.status(false, false) {}
+        idle()
+        assertNull(host.bannerShown())
+        assertFalse(stopped)
+    }
+}

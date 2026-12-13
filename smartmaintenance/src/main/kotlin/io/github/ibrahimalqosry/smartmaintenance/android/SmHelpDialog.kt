@@ -22,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import io.github.ibrahimalqosry.smartmaintenance.SM_COMMAND_SCOPES
+import io.github.ibrahimalqosry.smartmaintenance.SM_SCREEN_SCOPES
 import io.github.ibrahimalqosry.smartmaintenance.SM_SCOPE_TEXT
 import io.github.ibrahimalqosry.smartmaintenance.SmApiException
 import io.github.ibrahimalqosry.smartmaintenance.SmSession
@@ -50,7 +51,7 @@ class SmHelpDialog(
     private val minuteChoices: List<Int> = listOf(15, 30, 60),
 ) : Dialog(activity) {
     private val main = Handler(Looper.getMainLooper())
-    private val offered = sm.capabilities.mapNotNull { SM_COMMAND_SCOPES[it] }.distinct()
+    private val offered = sm.capabilities.mapNotNull { SM_COMMAND_SCOPES[it] ?: SM_SCREEN_SCOPES[it] }.distinct()
     private val chosen = offered.filter { it == "health.read" || it == "logs.read" }.toMutableSet()
     private var minutes = if (30 in minuteChoices) 30 else minuteChoices.first()
     private var consent: MutableSet<String>? = null

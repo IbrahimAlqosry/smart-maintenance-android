@@ -16,6 +16,7 @@ Android 8.0 (API 26) or newer. No third-party dependencies.
 
 ## Contents
 
+- [Example: a complete test app](EXAMPLE.md)
 - [Install](#install)
 - [Start it](#start-it)
 - [Send the device data and the signed-in user](#send-the-device-data-and-the-signed-in-user)
@@ -25,6 +26,7 @@ Android 8.0 (API 26) or newer. No third-party dependencies.
 - [Get help: the ready-made dialog](#get-help-the-ready-made-dialog)
 - [Get help: your own screen](#get-help-your-own-screen)
 - [Let support open your database (DB Studio)](#let-support-open-your-database-db-studio)
+- [Let support see and use the app's screen](#let-support-see-and-use-the-apps-screen)
 - [Repairs (approved by a second admin)](#repairs-approved-by-a-second-admin)
 - [Stuck documents (offline sync)](#stuck-documents-offline-sync)
 - [App health](#app-health)
@@ -50,7 +52,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.2.0")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.0")
 }
 ```
 
@@ -236,6 +238,8 @@ Support can only look at or act on the app inside a **help session the user star
 | Take a backup of the local data (`backup.create`) | `CREATE_BACKUP` | team admins | `backup` in a local data adapter |
 | Send stuck documents again (`sync.retry`) | `RETRY_DOCUMENT` | team admins | a sync adapter |
 | Run an approved repair (`repair.execute`) | `EXECUTE_REPAIR` | team admins, **approved by a second admin** | `repair` in a local data adapter |
+| See this app's screen (`screen.view`) | `SCREEN_VIEW` (the viewer in the session) | any team member | list it in `capabilities` |
+| Tap and type in this app (`screen.control`) | `SCREEN_CONTROL` | team admins | list it in `capabilities` |
 
 List every command your build supports in `capabilities`. The server never sends a command that isn't listed, and the
 "Get help" screen only offers what your app supports (health and logs are ticked by default; the user ticks the rest).
@@ -296,6 +300,42 @@ SmConfig(
 Then in a session: the user ticks **Take a backup of the local data**; an admin runs **Create a backup** and clicks
 **Open in DB Studio**: the copy opens read-only on the admin's PC. For **Read local data**, support types the check's id
 as parameters, like `{"queryId": "unsent_invoices"}`. Backups are up to 20 MB.
+
+## Let support see and use the app's screen
+
+In a help session, support can watch your app's screen in QosriStudio and, if the user allows it, tap, scroll and
+type in it. List the two capabilities; `SmartMaintenanceAndroid.start` does the rest:
+
+```kotlin
+capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "SCREEN_VIEW", "SCREEN_CONTROL"),
+```
+
+Hide anything else support shouldn't see (card numbers, personal data); it shows black in their picture:
+
+```kotlin
+SmScreenAndroid.mask(binding.cardNumber)
+```
+
+**What the user sees:** "See this app's screen" and "Tap and type in this app for me" in the Get help dialog (not
+ticked by default). While support watches, a red banner at the bottom says "Support can see this app" (or "…and
+control this app") with **Stop**. Support sees the banner in the picture too.
+
+**What support sees:** **Care → Session → The app's screen → Watch the screen**. With control: click = tap,
+right-click = long press, the mouse wheel scrolls, plus a text box, Backspace, Enter and Back.
+
+**How it works on Android:** the picture is the current activity's window (`PixelCopy`, so maps, video and Compose
+show as they are). Screens with `FLAG_SECURE` are never sent. Taps and scrolls are real touch events on the activity;
+typing goes into the focused `EditText` (or, in Compose, as key presses: mask Compose password fields with `mask` on
+their view, since Android can't tell they are passwords).
+
+**Privacy and limits:**
+- Only your app is captured, never other apps, the keyboard or the system's own screens.
+- Password fields and the views you mask are painted black before the picture leaves the device. Support can't type
+  into a password field.
+- Pictures are sent only while support has the viewer open, and only when the screen changed (about one a second, at
+  320 px wide, or 540 px when support picks Sharp). The server keeps only the newest one, not recorded, and deletes it when the session ends.
+- Control needs the user's `screen.control`, a team admin with two-step sign-in, and is written to the audit log (what
+  kind of input, never the text typed).
 
 ## Repairs (approved by a second admin)
 
