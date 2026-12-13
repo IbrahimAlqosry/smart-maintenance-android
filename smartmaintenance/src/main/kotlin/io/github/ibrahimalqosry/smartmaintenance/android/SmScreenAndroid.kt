@@ -220,7 +220,17 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                     val a = top?.get() ?: return@onMain null
                     val f = a.currentFocus
                     if (code != KeyEvent.KEYCODE_BACK && f != null && isPassword(f)) return@onMain null
-                    if (code == KeyEvent.KEYCODE_ENTER && f is EditText && f.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE == 0) {
+                    if (code == KeyEvent.KEYCODE_DEL && f is EditText) {
+                        // Straight into the text, like typing: a selection goes, else the character before the cursor
+                        if (!f.isEnabled) return@onMain null
+                        val e = f.text
+                        var s = minOf(f.selectionStart, f.selectionEnd)
+                        var end = maxOf(f.selectionStart, f.selectionEnd)
+                        if (s < 0) { s = e.length; end = e.length }
+                        if (s == end && s > 0) s = Character.offsetByCodePoints(e, s, -1)
+                        if (s < end) e.delete(s, end)
+                        Unit
+                    } else if (code == KeyEvent.KEYCODE_ENTER && f is EditText && f.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE == 0) {
                         val action = f.imeOptions and EditorInfo.IME_MASK_ACTION
                         f.onEditorAction(if (action == EditorInfo.IME_ACTION_UNSPECIFIED || action == EditorInfo.IME_ACTION_NONE) EditorInfo.IME_ACTION_DONE else action)
                     } else {
