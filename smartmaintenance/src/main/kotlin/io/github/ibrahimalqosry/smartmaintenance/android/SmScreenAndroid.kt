@@ -195,7 +195,7 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                 val text = input["text"] as? String ?: return
                 onMain {
                     val a = top?.get() ?: return@onMain null
-                    when (val f = a.currentFocus) {
+                    when (val f = focused(a)) {
                         null -> null
                         is EditText -> if (!isPassword(f) && f.isEnabled) {
                             val e = f.text
@@ -218,7 +218,7 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                 }
                 onMain {
                     val a = top?.get() ?: return@onMain null
-                    val f = a.currentFocus
+                    val f = focused(a)
                     if (code != KeyEvent.KEYCODE_BACK && f != null && isPassword(f)) return@onMain null
                     if (code == KeyEvent.KEYCODE_DEL && f is EditText) {
                         // Straight into the text, like typing: a selection goes, else the character before the cursor
@@ -241,6 +241,9 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
             }
         }
     }
+
+    /** The view with the focus: the window's own answer can be null while its view tree knows (seen in tests). */
+    private fun focused(a: Activity): View? = a.currentFocus ?: a.window?.decorView?.findFocus()
 
     private fun point(input: Map<String, Any?>): Pair<Float, Float>? {
         val x = (input["x"] as? Number)?.toFloat() ?: return null

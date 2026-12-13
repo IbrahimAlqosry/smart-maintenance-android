@@ -54,7 +54,7 @@ class SmScreenAndroidTest {
         idle()
         if (!name.isFocused) name.requestFocus()
         idle()
-        assertTrue("focus: current=${a.currentFocus} decor=${root.findFocus()} name.isFocused=${name.isFocused} touchMode=${root.isInTouchMode}", a.currentFocus === name)
+        assertTrue("the name field has the focus", root.findFocus() === name)
         host.play(mapOf("t" to "text", "text" to "Mona"))
         idle()
         assertEquals("Mona", name.text.toString())
