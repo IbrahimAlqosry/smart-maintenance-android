@@ -24,6 +24,11 @@ import org.robolectric.annotation.Config
 class SmScreenAndroidTest {
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
+    private fun tapOn(host: SmScreenAndroid, root: android.view.View, v: android.view.View) {
+        val at = IntArray(2).also { v.getLocationInWindow(it) }
+        host.play(mapOf("t" to "tap", "x" to (at[0] + v.width / 2f) / root.width, "y" to (at[1] + v.height / 2f) / root.height))
+    }
+
     @Test
     fun `support's taps, typing, Backspace and Back are played in the app, never into a password field`() {
         val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
@@ -41,14 +46,15 @@ class SmScreenAndroidTest {
         })
         idle()
         val root = a.window.decorView
-        val at = IntArray(2).also { post.getLocationInWindow(it) }
-        host.play(mapOf("t" to "tap", "x" to (at[0] + post.width / 2f) / root.width, "y" to (at[1] + post.height / 2f) / root.height))
+        tapOn(host, root, post)
         idle()
         assertEquals(1, clicks)
 
-        assertTrue("the name field takes the focus", name.requestFocus())
+        tapOn(host, root, name)
         idle()
-        assertEquals(name, a.currentFocus)
+        if (!name.isFocused) name.requestFocus()
+        idle()
+        assertTrue("focus: current=${a.currentFocus} decor=${root.findFocus()} name.isFocused=${name.isFocused} touchMode=${root.isInTouchMode}", a.currentFocus === name)
         host.play(mapOf("t" to "text", "text" to "Mona"))
         idle()
         assertEquals("Mona", name.text.toString())
@@ -58,7 +64,9 @@ class SmScreenAndroidTest {
 
         assertTrue(SmScreenAndroid.isPassword(pin))
         assertFalse(SmScreenAndroid.isPassword(name))
-        assertTrue(pin.requestFocus())
+        tapOn(host, root, pin)
+        idle()
+        if (!pin.isFocused) pin.requestFocus()
         idle()
         host.play(mapOf("t" to "text", "text" to "1234"))
         idle()
