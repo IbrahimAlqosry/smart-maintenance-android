@@ -165,6 +165,9 @@ class SmHelpDialog(
         body.addView(text(if (code.length == 8) code.substring(0, 4) + " " + code.substring(4) else code, 36f, bold = true, center = true).apply {
             letterSpacing = 0.1f
             setTextIsSelectable(true)
+            // Always left to right: on an Arabic phone "1234 5678" would otherwise show as "5678 1234"
+            textDirection = View.TEXT_DIRECTION_LTR
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
         })
         body.addView(text("It works once, for 10 minutes. Waiting for support…", 14f))
         body.addView(button("Stop", red) { work { done -> sm.stop { _, e -> done(e) } } })
