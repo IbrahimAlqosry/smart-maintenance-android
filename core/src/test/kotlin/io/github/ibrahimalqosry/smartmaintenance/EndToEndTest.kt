@@ -49,6 +49,19 @@ class EndToEndTest {
         assertTrue(s.sendingEnabled)
         val help = s.requestHelp(listOf("health.read", "logs.read"), 15).get(30, TimeUnit.SECONDS)
         assertTrue(Regex("^\\d{8}$").matches(help.code?.filter { it.isDigit() } ?: ""), "an 8-digit code, got ${help.code}")
+        // With a support account (SM_STAFF: a signed-in staff token with two-step on), support types the code, as in
+        // QosriStudio, and the phone sees who took it
+        val staff = System.getenv("SM_STAFF")
+        if (!staff.isNullOrBlank()) {
+            Thread.sleep(4_000) // the phone checks the request every 3 s meanwhile: that must not spoil the code
+            val teams = SmApi(server.replace("/api/sm", "/api/teams"))
+            val claimed = teams.post("sm_session_redeem", mapOf("code" to help.code), token = staff)
+            assertEquals(help.id, (claimed["session"] as Map<*, *>)["id"], "support took this phone's request")
+            val until = System.currentTimeMillis() + 15_000
+            while (s.session?.state != "claimed" && System.currentTimeMillis() < until) Thread.sleep(300)
+            assertEquals("claimed", s.session?.state, "the phone sees support took it")
+            assertTrue(!s.session?.operatorName.isNullOrBlank(), "and who")
+        }
         s.stop().get(30, TimeUnit.SECONDS)
         assertEquals("revoked", s.session?.state)
         println("END-TO-END OK installation=${s.installationId}")
