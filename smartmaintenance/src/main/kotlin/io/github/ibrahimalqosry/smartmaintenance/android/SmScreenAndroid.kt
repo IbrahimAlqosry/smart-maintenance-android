@@ -169,8 +169,50 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
 
     // ---------------------------------------------------------------- support's taps and typing
 
+    // ---- support's mouse as a live finger: down, the moves as they come, up
+    override val liveTouch get() = true
+    private var fingerDown = 0L
+    private var fingerAt: Pair<Float, Float>? = null
+    private val lifter = Handler(Looper.getMainLooper())
+    // If "up" never comes (support's connection dropped), lift the finger after 3 s so the app isn't left pressed
+    private val liftLost = Runnable { Thread { fingerAt?.let { liftFinger(it) } }.start() }
+
+    @Synchronized private fun liftFinger(p: Pair<Float, Float>) {
+        if (fingerDown == 0L) return
+        touch(fingerDown, MotionEvent.ACTION_UP, p)
+        fingerDown = 0L; fingerAt = null
+    }
+
+    @Synchronized private fun finger(input: Map<String, Any?>) {
+        val p = point(input) ?: return
+        lifter.removeCallbacks(liftLost)
+        val wait = ((input["d"] as? Number)?.toLong() ?: 0L).coerceIn(0L, 60L) // keep the pace support moved at
+        when (input["p"]) {
+            "down" -> {
+                if (fingerDown != 0L) touch(fingerDown, MotionEvent.ACTION_UP, fingerAt ?: p)
+                fingerDown = SystemClock.uptimeMillis(); fingerAt = p
+                touch(fingerDown, MotionEvent.ACTION_DOWN, p)
+            }
+            "move" -> {
+                if (fingerDown == 0L) { fingerDown = SystemClock.uptimeMillis(); touch(fingerDown, MotionEvent.ACTION_DOWN, p) }
+                if (wait > 0) Thread.sleep(wait)
+                touch(fingerDown, MotionEvent.ACTION_MOVE, p); fingerAt = p
+            }
+            "up" -> {
+                if (fingerDown == 0L) return
+                if (wait > 0) Thread.sleep(wait)
+                if (fingerAt != p) touch(fingerDown, MotionEvent.ACTION_MOVE, p)
+                touch(fingerDown, MotionEvent.ACTION_UP, p)
+                fingerDown = 0L; fingerAt = null
+                return
+            }
+        }
+        lifter.postDelayed(liftLost, 3000)
+    }
+
     override fun play(input: Map<String, Any?>) {
         when (input["t"]) {
+            "touch" -> finger(input)
             "tap", "long_press" -> {
                 val p = point(input) ?: return
                 val down = SystemClock.uptimeMillis()

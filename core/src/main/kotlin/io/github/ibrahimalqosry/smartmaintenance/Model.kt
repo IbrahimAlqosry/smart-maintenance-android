@@ -3,7 +3,7 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.3.4"
+const val SDK_VERSION = "0.3.5"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
@@ -186,11 +186,15 @@ interface SmScreenHost {
     fun capture(maxWidth: Int): SmFrame?
 
     /**
-     * Plays one input from support. `t` is tap / long_press {x, y}, scroll {x, y, dy}, text {text} or key {key: back,
+     * Plays one input from support. `t` is tap / long_press {x, y}, scroll {x, y, dy}, swipe {x, y, x2, y2, ms, hold},
+     * touch {p, x, y, d} (see [liveTouch]), text {text} or key {key: back,
      * enter, backspace}. x, y and dy are fractions of the picture (0..1; dy -1..1, positive drags down). Never type into
      * a password field.
      */
     fun play(input: Map<String, Any?>)
+
+    /** True when [play] follows support's mouse live: touch {p: down, move, up; x, y; d = ms since the last one}. */
+    val liveTouch: Boolean get() = false
 
     /** Show (or hide) the "Support can see this app" banner with a Stop button that calls [onStop]. */
     fun status(watching: Boolean, control: Boolean, onStop: Runnable)

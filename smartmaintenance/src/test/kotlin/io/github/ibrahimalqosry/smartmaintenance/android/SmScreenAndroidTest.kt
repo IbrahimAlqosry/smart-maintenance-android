@@ -96,6 +96,23 @@ class SmScreenAndroidTest {
     }
 
     @Test
+    fun `support's mouse is a live finger: down, the moves as they come, up`() {
+        val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
+        val a = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val seen = mutableListOf<Pair<Int, Float>>()
+        val pad = android.view.View(a).apply { setOnTouchListener { _, e -> seen += e.actionMasked to e.rawY; true } }
+        a.setContentView(pad, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        idle()
+        assertTrue(host.liveTouch)
+        host.play(mapOf("t" to "touch", "p" to "down", "x" to 0.5, "y" to 0.2))
+        for (i in 1..4) host.play(mapOf("t" to "touch", "p" to "move", "x" to 0.5, "y" to 0.2 + i * 0.1, "d" to 5))
+        host.play(mapOf("t" to "touch", "p" to "up", "x" to 0.5, "y" to 0.6))
+        idle()
+        assertEquals(listOf(0, 2, 2, 2, 2, 1), seen.map { it.first }) // DOWN, MOVE x4, UP: one unbroken stroke
+        assertTrue("it went down the screen", seen.last().second > seen.first().second)
+    }
+
+    @Test
     fun `a banner with Stop shows while support watches`() {
         val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
         Robolectric.buildActivity(Activity::class.java).setup()

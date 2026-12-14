@@ -689,6 +689,7 @@ class SmartMaintenance private constructor(
         if (!watching && System.currentTimeMillis() - lastScreenCall < 2000) return
         try {
             val body = linkedMapOf<String, Any?>("sessionId" to s.id)
+            if (host.liveTouch) body["touch"] = true // support's mouse is followed live (finger down, moves, up)
             var hash: String? = null
             if (watching) {
                 val f = try { host.capture(screenWidth) } catch (_: Exception) { null }
