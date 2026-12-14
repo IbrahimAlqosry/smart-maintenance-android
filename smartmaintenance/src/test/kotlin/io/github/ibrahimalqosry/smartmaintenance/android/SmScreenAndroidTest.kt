@@ -96,7 +96,7 @@ class SmScreenAndroidTest {
     }
 
     @Test
-    fun `support's mouse is a live finger: down, the moves as they come, up`() {
+    fun `support's mouse is a live finger - down, the moves as they come, up`() {
         val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
         val a = Robolectric.buildActivity(Activity::class.java).setup().get()
         val seen = mutableListOf<Pair<Int, Float>>()
