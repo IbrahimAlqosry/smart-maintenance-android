@@ -192,6 +192,23 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                 Thread.sleep(120) // a stop, so it scrolls exactly this far
                 touch(down, MotionEvent.ACTION_UP, p.first to p.second + dy)
             }
+            "swipe" -> {
+                // A finger drag in any direction at support's speed: pages, carousels, sliders, pull to refresh.
+                // hold: press and hold first, then drag (to move an item in a list)
+                val p = point(input) ?: return
+                val q = point(mapOf("x" to input["x2"], "y" to input["y2"])) ?: return
+                val ms = ((input["ms"] as? Number)?.toLong() ?: 300L).coerceIn(80L, 3000L)
+                val down = SystemClock.uptimeMillis()
+                touch(down, MotionEvent.ACTION_DOWN, p)
+                if (input["hold"] == true) Thread.sleep(650)
+                val steps = (ms / 16).toInt().coerceIn(5, 120)
+                for (i in 1..steps) {
+                    Thread.sleep(ms / steps)
+                    touch(down, MotionEvent.ACTION_MOVE, p.first + (q.first - p.first) * i / steps to p.second + (q.second - p.second) * i / steps)
+                }
+                if (ms >= 400) Thread.sleep(80) // a slow drag stops where it ends; a quick one flings, like a finger
+                touch(down, MotionEvent.ACTION_UP, q)
+            }
             "text" -> {
                 val text = input["text"] as? String ?: return
                 onMain {

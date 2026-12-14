@@ -78,6 +78,24 @@ class SmScreenAndroidTest {
     }
 
     @Test
+    fun `support's drag reaches the app as a finger swipe, in any direction`() {
+        val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
+        val a = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val seen = mutableListOf<Pair<Int, Float>>()
+        val pad = android.view.View(a).apply {
+            setOnTouchListener { _, e -> seen += e.actionMasked to e.rawX; true }
+        }
+        a.setContentView(pad, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        idle()
+        host.play(mapOf("t" to "swipe", "x" to 0.8, "y" to 0.5, "x2" to 0.2, "y2" to 0.5, "ms" to 160))
+        idle()
+        assertEquals(android.view.MotionEvent.ACTION_DOWN, seen.first().first)
+        assertEquals(android.view.MotionEvent.ACTION_UP, seen.last().first)
+        assertTrue("moves along the way", seen.count { it.first == android.view.MotionEvent.ACTION_MOVE } >= 5)
+        assertTrue("from right to left", seen.first().second > seen.last().second)
+    }
+
+    @Test
     fun `a banner with Stop shows while support watches`() {
         val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
         Robolectric.buildActivity(Activity::class.java).setup()
