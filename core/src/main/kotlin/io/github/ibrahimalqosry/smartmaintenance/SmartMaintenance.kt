@@ -366,7 +366,7 @@ class SmartMaintenance private constructor(
 
     private fun soon() {
         if (flushTimer?.isDone == false) return
-        val wait = maxOf(2000L, notBefore - System.currentTimeMillis())
+        val wait = maxOf(500L, notBefore - System.currentTimeMillis()) // a short wait gathers what happens together
         flushTimer = exec.schedule({ flushNow() }, wait, TimeUnit.MILLISECONDS)
     }
 
@@ -622,10 +622,10 @@ class SmartMaintenance private constructor(
         else session = next
     }
 
-    // While a session is open: every 3 s, the session state and (when active) commands
+    // While a session is open: every second, the session state and (when active) commands
     private fun startFast() {
         if (fastTimer?.isDone == false || closed) return
-        fastTimer = exec.scheduleWithFixedDelay({ tick() }, 0, 3, TimeUnit.SECONDS)
+        fastTimer = exec.scheduleWithFixedDelay({ tick() }, 0, 1, TimeUnit.SECONDS)
     }
 
     private fun endFast() {
@@ -660,10 +660,10 @@ class SmartMaintenance private constructor(
     private var lastScreenCall = 0L
     private var screenWidth = 320
 
-    // Every 0.4 s while support watches (a picture only when the screen changed); every 2 s otherwise, just to ask
+    // Every 0.25 s while support watches (a picture only when the screen changed); every 2 s otherwise, just to ask
     private fun screenOn() {
         if (screenTimer?.isDone == false || closed) return
-        screenTimer = exec.scheduleWithFixedDelay({ screenTick() }, 0, 400, TimeUnit.MILLISECONDS)
+        screenTimer = exec.scheduleWithFixedDelay({ screenTick() }, 0, 250, TimeUnit.MILLISECONDS)
     }
 
     private fun screenOff() {
@@ -704,7 +704,7 @@ class SmartMaintenance private constructor(
             val inputs = r["inputs"].asList()?.mapNotNull { it.asMap() }.orEmpty()
             if (control && inputs.isNotEmpty()) {
                 inputs.forEach { e -> try { host.play(e) } catch (_: Exception) {} }
-                exec.schedule({ screenTick() }, 150, TimeUnit.MILLISECONDS) // show support the result at once
+                exec.schedule({ screenTick() }, 60, TimeUnit.MILLISECONDS) // show support the result at once
             }
             if (r["state"] != null && r["state"] != "active") tick()
         } catch (e: Exception) {

@@ -52,7 +52,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.0")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.1")
 }
 ```
 
@@ -323,7 +323,7 @@ control this app") with **Stop**. Support sees the banner in the picture too.
 **What support sees:** **Care → Session → The app's screen → Watch the screen**. With control: click = tap,
 right-click = long press, the mouse wheel scrolls, plus a text box, Backspace, Enter and Back.
 
-**How it works on Android:** the picture is the current activity's window (`PixelCopy`, so maps, video and Compose
+**How it works on Android:** the picture is the current activity's window as a JPEG (`PixelCopy`, so maps, video and Compose
 show as they are). Screens with `FLAG_SECURE` are never sent. Taps and scrolls are real touch events on the activity;
 typing goes into the focused `EditText` (or, in Compose, as key presses: mask Compose password fields with `mask` on
 their view, since Android can't tell they are passwords).
@@ -332,7 +332,7 @@ their view, since Android can't tell they are passwords).
 - Only your app is captured, never other apps, the keyboard or the system's own screens.
 - Password fields and the views you mask are painted black before the picture leaves the device. Support can't type
   into a password field.
-- Pictures are sent only while support has the viewer open, and only when the screen changed (up to about two a second, at
+- Pictures are sent only while support has the viewer open, and only when the screen changed (up to about four a second, at
   320 px wide, or 540 px when support picks Sharp). The server keeps only the newest one, not recorded, and deletes it when the session ends.
 - Control needs the user's `screen.control`, a team admin with two-step sign-in, and is written to the audit log (what
   kind of input, never the text typed).

@@ -138,9 +138,10 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         repeat(2) {
             val small = Bitmap.createScaledBitmap(full, (full.width * scale).toInt().coerceAtLeast(1), (full.height * scale).toInt().coerceAtLeast(1), true)
             val out = ByteArrayOutputStream()
-            small.compress(Bitmap.CompressFormat.PNG, 100, out)
+            // JPEG: several times smaller than PNG for app screens, so each picture reaches support faster
+            small.compress(Bitmap.CompressFormat.JPEG, 70, out)
             val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            val frame = SmFrame(b64, "image/png", small.width, small.height)
+            val frame = SmFrame(b64, "image/jpeg", small.width, small.height)
             if (small !== full) small.recycle()
             if (b64.length <= 650_000) { full.recycle(); return frame }
             scale *= 0.6f // too big (a photo on screen): once more, smaller
