@@ -179,6 +179,10 @@ class SmartMaintenance private constructor(
     private val exec: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "smart-maintenance").apply { isDaemon = true }
     }
+    /** Screen sharing has its own thread: its request may wait on the server for support's taps without holding up the rest. */
+    private val screenExec: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "smart-maintenance-screen").apply { isDaemon = true }
+    }
     private val verifier = SmVerifier()
 
     lateinit var installationId: String
@@ -280,6 +284,7 @@ class SmartMaintenance private constructor(
         closed = true
         if (Thread.getDefaultUncaughtExceptionHandler() === uncaught) Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         exec.submit { quietly { store.close() } }
+        screenExec.shutdownNow()
         exec.shutdown()
         try { exec.awaitTermination(5, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
         if (current === this) current = null
@@ -288,6 +293,7 @@ class SmartMaintenance private constructor(
     /** When the user signs out: forget the token (the installation id stays). */
     fun signOut(): Future<*> = exec.submit { forgetToken() }
 
+    @Synchronized
     private fun forgetToken() {
         token = null
         tokenExpires = null
@@ -372,6 +378,7 @@ class SmartMaintenance private constructor(
 
     // ---------------------------------------------------------------- token
 
+    @Synchronized
     private fun ensureToken(): String? {
         val exp = tokenExpires
         if (token != null && exp != null && exp.isBefore(Instant.now().plusSeconds(3 * 86_400))) {
@@ -660,10 +667,11 @@ class SmartMaintenance private constructor(
     private var lastScreenCall = 0L
     private var screenWidth = 320
 
-    // Every 0.25 s while support watches (a picture only when the screen changed); every 2 s otherwise, just to ask
+    // While support watches: a picture when the screen changed, then (while nothing changes) the request waits on the
+    // server for support's taps, so they arrive at once. Every 2 s otherwise, just to ask.
     private fun screenOn() {
         if (screenTimer?.isDone == false || closed) return
-        screenTimer = exec.scheduleWithFixedDelay({ screenTick() }, 0, 250, TimeUnit.MILLISECONDS)
+        screenTimer = screenExec.scheduleWithFixedDelay({ screenTick() }, 0, 150, TimeUnit.MILLISECONDS)
     }
 
     private fun screenOff() {
@@ -690,6 +698,8 @@ class SmartMaintenance private constructor(
                 }
             }
             lastScreenCall = System.currentTimeMillis()
+            // Nothing new to show: wait on the server for support's taps (it answers the moment one comes)
+            if (watching && !body.containsKey("frame") && "screen.control" in s.scopes && "SCREEN_CONTROL" in capabilities) body["wait"] = true
             val r = call("screen", body)
             if (body.containsKey("frame")) lastFrame = hash
             val now = r["watching"] == true
@@ -704,9 +714,9 @@ class SmartMaintenance private constructor(
             val inputs = r["inputs"].asList()?.mapNotNull { it.asMap() }.orEmpty()
             if (control && inputs.isNotEmpty()) {
                 inputs.forEach { e -> try { host.play(e) } catch (_: Exception) {} }
-                exec.schedule({ screenTick() }, 60, TimeUnit.MILLISECONDS) // show support the result at once
+                screenExec.schedule({ screenTick() }, 60, TimeUnit.MILLISECONDS) // show support the result at once
             }
-            if (r["state"] != null && r["state"] != "active") tick()
+            if (r["state"] != null && r["state"] != "active") exec.execute { tick() }
         } catch (e: Exception) {
             System.err.println("Smart Maintenance: screen: $e")
         }

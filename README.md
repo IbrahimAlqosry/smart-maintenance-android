@@ -52,7 +52,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.2")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.3")
 }
 ```
 
