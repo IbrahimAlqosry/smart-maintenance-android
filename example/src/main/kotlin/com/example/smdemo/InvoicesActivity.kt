@@ -48,7 +48,7 @@ class InvoicesActivity : Activity() {
                 }
             }
             list.addView(Ui.card(this).apply {
-                addView(Ui.row(context, "🧾", "${i.ref} · ${i.customer}", String.format(Locale.US, "%,.2f", i.total), trailing = right))
+                addView(Ui.row(context, "📄", "${i.ref} · ${i.customer}", String.format(Locale.US, "%,.2f", i.total), trailing = right))
             })
         }
     }

@@ -57,17 +57,17 @@ class MainActivity : Activity() {
         })
 
         list.addView(Ui.card(this).apply {
-            addView(Ui.row(context, "🗄️", "Local database: ${ShopDb.get(context).count()} invoices",
+            addView(Ui.row(context, "💾", "Local database: ${ShopDb.get(context).count()} invoices",
                 "Support can open a read-only copy in DB Studio: tap Get help and tick \"Take a backup of the local data\""))
         })
 
-        action("🧾", "Open the invoices screen", "A second screen: opening it is a step") {
+        action("📄", "Open the invoices screen", "A second screen: opening it is a step") {
             startActivity(Intent(this, InvoicesActivity::class.java))
         }
-        action("⚠️", "Report an error", "A caught error, blocking the user") { reportError() }
+        action("❗", "Report an error", "A caught error, blocking the user") { reportError() }
         action("📋", "Report a business failure", "No exception: a closed posting period") { reportBusiness() }
         action("⚡", "Cause an uncaught error", "The app closes; the SDK sends the crash when it opens again") { crash() }
-        action("🛟", "Get help", "Ask support, read them the code, then Allow") {
+        action("💬", "Get help", "Ask support, read them the code, then Allow") {
             // The user ticks what support may do (including seeing and using this app's screen) and gets a code
             SmHelp.show(this)
         }

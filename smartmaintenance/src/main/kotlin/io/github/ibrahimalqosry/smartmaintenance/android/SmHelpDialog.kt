@@ -111,6 +111,8 @@ class SmHelpDialog(
     }
 
     private fun work(action: (done: (Exception?) -> Unit) -> Unit) {
+        // One request at a time: a second tap on "Ask for help" would get a new code and cancel the one on screen
+        if (busy) return
         busy = true
         error = null
         render()
