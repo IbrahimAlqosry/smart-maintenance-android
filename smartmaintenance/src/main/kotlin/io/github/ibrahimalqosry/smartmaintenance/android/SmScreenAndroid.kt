@@ -13,6 +13,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -119,9 +120,10 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
             if (w.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) return@onMain null
             val root = w.decorView
             if (root.width == 0 || root.height == 0) return@onMain null
-            Triple(a, root, masksOf(root))
+            Triple(a, root, masksOf(root) to typingRing(a))
         } ?: return null
-        val (activity, root, masks) = prep
+        val (activity, root, marks) = prep
+        val (masks, ring) = marks
         val full = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         val got = CountDownLatch(1)
         var ok = false
@@ -133,7 +135,14 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         }
         if (!got.await(2, TimeUnit.SECONDS) || !ok) { full.recycle(); return null }
         val black = Paint().apply { color = Color.BLACK }
-        Canvas(full).apply { for (m in masks) drawRect(m, black) }
+        Canvas(full).apply {
+            for (m in masks) drawRect(m, black)
+            // The field support is typing into, outlined so they see where their text goes
+            if (ring != null) {
+                val d = root.resources.displayMetrics.density
+                drawRoundRect(ring, 6 * d, 6 * d, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3 * d; color = Color.rgb(139, 123, 255) })
+            }
+        }
         var scale = minOf(1f, (widest - 1f) / full.width)
         repeat(2) {
             val small = Bitmap.createScaledBitmap(full, (full.width * scale).toInt().coerceAtLeast(1), (full.height * scale).toInt().coerceAtLeast(1), true)
@@ -267,6 +276,7 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                         // Not an EditText (Compose, a custom view): as key presses. Mask password fields there with mask()
                         else -> KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())?.forEach { a.dispatchKeyEvent(it) }
                     }
+                    popField(focused(a))
                 }
             }
             "key" -> {
@@ -280,6 +290,7 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                     val a = top?.get() ?: return@onMain null
                     val f = focused(a)
                     if (code != KeyEvent.KEYCODE_BACK && f != null && isPassword(f)) return@onMain null
+                    if (code == KeyEvent.KEYCODE_DEL) popField(f)
                     if (code == KeyEvent.KEYCODE_DEL && f is EditText) {
                         // Straight into the text, like typing: a selection goes, else the character before the cursor
                         if (!f.isEnabled) return@onMain null
@@ -300,6 +311,26 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                 }
             }
         }
+    }
+
+    /** When support last typed, and into what: the field is scrolled into view and outlined in the pictures for 4 s. */
+    @Volatile private var typedAt = 0L
+
+    /** Brings the focused field into view (scrolling its screen if needed), so support sees what they type. */
+    private fun popField(f: View?) {
+        typedAt = System.currentTimeMillis()
+        if (f == null) return
+        f.requestRectangleOnScreen(Rect(0, 0, f.width, f.height), true)
+    }
+
+    /** The focused field's outline, in window pixels, while support is typing. */
+    private fun typingRing(a: Activity): RectF? {
+        if (System.currentTimeMillis() - typedAt > 4000) return null
+        val f = focused(a) ?: return null
+        if (!f.isShown || f.width == 0) return null
+        val at = IntArray(2).also { f.getLocationInWindow(it) }
+        val pad = 4 * f.resources.displayMetrics.density
+        return RectF(at[0] - pad, at[1] - pad, at[0] + f.width + pad, at[1] + f.height + pad)
     }
 
     /** The view with the focus: the window's own answer can be null while its view tree knows (seen in tests). */

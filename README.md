@@ -52,7 +52,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.5")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.6")
 }
 ```
 
@@ -300,6 +300,23 @@ SmConfig(
 Then in a session: the user ticks **Take a backup of the local data**; an admin runs **Create a backup** and clicks
 **Open in DB Studio**: the copy opens read-only on the admin's PC. For **Read local data**, support types the check's id
 as parameters, like `{"queryId": "unsent_invoices"}`. Backups are up to 20 MB.
+
+### The App database tab
+
+`SmSqliteBackup` also opens Care's **App database** tab: support sees the tables and rows live, searches and sorts
+them, and runs read-only queries. Add the commands to `capabilities`:
+
+```kotlin
+capabilities = listOf(/* … */ "CREATE_BACKUP", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE"),
+```
+
+- Reading (`DB_SCHEMA`, `DB_ROWS`, `DB_SELECT`) needs the user to tick **Look at this app's data on this device**. The
+  database is opened read-only for it.
+- `DB_WRITE` lets support edit, add or delete one row at a time, only when the user ticks **Change data in this app for
+  me**. QosriStudio takes a backup first, each change runs in a transaction against the table's real columns, and the
+  audit log keeps the row before and after. Leave `DB_WRITE` out to keep support read-only.
+- Not SQLite (or another file)? Implement `database()` in your `SmLocalDataAdapter` with your own `SmDatabase`, or
+  return null to turn the tab off.
 
 ## Let support see and use the app's screen
 

@@ -3,13 +3,17 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.3.5"
+const val SDK_VERSION = "0.3.6"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
     "GET_APP_HEALTH" to "health.read",
     "GET_LOGS" to "logs.read",
     "QUERY_LOCAL_DATA" to "db.read",
+    "DB_SCHEMA" to "db.read",
+    "DB_ROWS" to "db.read",
+    "DB_SELECT" to "db.read",
+    "DB_WRITE" to "db.write",
     "CREATE_BACKUP" to "backup.create",
     "RETRY_DOCUMENT" to "sync.retry",
     "EXECUTE_REPAIR" to "repair.execute",
@@ -26,7 +30,8 @@ val SM_SCREEN_SCOPES: Map<String, String> = linkedMapOf(
 val SM_SCOPE_TEXT: Map<String, String> = linkedMapOf(
     "health.read" to "See the app’s health (version, storage, queue)",
     "logs.read" to "Read the app’s recent logs",
-    "db.read" to "Run approved read-only checks on local data",
+    "db.read" to "Look at this app’s data on this device (read-only)",
+    "db.write" to "Change data in this app for me (a backup is taken first)",
     "backup.create" to "Take a backup of the local data",
     "sync.retry" to "Send stuck documents again",
     "repair.execute" to "Run an approved repair",
@@ -115,6 +120,22 @@ interface SmLocalDataAdapter {
 
     /** EXECUTE_REPAIR: a repair the app ships with. Take a backup and check before and after; refuse unknown ids. */
     fun repair(repairId: String, params: Map<String, Any?>): SmOutcome = SmOutcome.failed("NOT_SUPPORTED")
+
+    /** The App database tab in Care (DB_SCHEMA, DB_ROWS, DB_SELECT, DB_WRITE). `SmSqliteBackup` gives one for its
+     *  SQLite file. Null: the app has no database support may browse. */
+    fun database(): SmDatabase? = null
+}
+
+/** What the App database tab does on the app's data. Bad names or rows: throw IllegalArgumentException(code). */
+interface SmDatabase {
+    /** {tables: [{name, columns: [{name, type, pk, notNull}], rows, rowid}]} */
+    fun schema(): Map<String, Any?>
+    /** A page of rows; each row starts with its rowid. {table, columns, rows, total, offset, truncated?} */
+    fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean): Map<String, Any?>
+    /** One read-only query. {columns, rows, total, truncated?} */
+    fun select(sql: String, limit: Int): Map<String, Any?>
+    /** One change (update, insert or delete) with the row before and after. */
+    fun write(op: String, table: String, rowid: Long?, values: Map<String, Any?>?): Map<String, Any?>
 }
 
 /** The app's sync engine stays the owner of its documents. */

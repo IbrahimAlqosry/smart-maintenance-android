@@ -4,6 +4,7 @@ package io.github.ibrahimalqosry.smartmaintenance.android
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import io.github.ibrahimalqosry.smartmaintenance.SmDatabase
 import io.github.ibrahimalqosry.smartmaintenance.SmLocalDataAdapter
 import io.github.ibrahimalqosry.smartmaintenance.SmOutcome
 import java.io.File
@@ -13,6 +14,9 @@ import java.io.File
  *
  * The copy is taken with `VACUUM INTO` where the phone's SQLite has it (Android 11+), otherwise after folding the
  * write-ahead log into the file. Up to 20 MB (the server's limit). [queries] adds QUERY_LOCAL_DATA checks by id.
+ *
+ * It also gives Care's App database tab: add "DB_SCHEMA", "DB_ROWS", "DB_SELECT" (and "DB_WRITE" to let support
+ * change rows when the user allows it) to `capabilities`. Override [database] to return null to turn it off.
  */
 open class SmSqliteBackup @JvmOverloads constructor(
     private val context: Context,
@@ -40,6 +44,8 @@ open class SmSqliteBackup @JvmOverloads constructor(
             tmp.delete()
         }
     }
+
+    override fun database(): SmDatabase? = SmSqliteDatabase { file() }
 
     override fun query(queryId: String, params: Map<String, Any?>): SmOutcome {
         val q = queries[queryId] ?: return SmOutcome.failed("UNKNOWN_QUERY")

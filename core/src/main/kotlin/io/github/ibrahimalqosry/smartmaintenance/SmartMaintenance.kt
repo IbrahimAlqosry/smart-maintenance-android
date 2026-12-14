@@ -542,6 +542,7 @@ class SmartMaintenance private constructor(
             when (it) {
                 "RETRY_DOCUMENT" -> config.sync != null
                 "QUERY_LOCAL_DATA", "CREATE_BACKUP", "EXECUTE_REPAIR" -> config.localData != null
+                "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE" -> config.localData?.database() != null
                 "SCREEN_VIEW", "SCREEN_CONTROL" -> screenHost != null
                 else -> SM_COMMAND_SCOPES.containsKey(it)
             }
@@ -849,7 +850,28 @@ class SmartMaintenance private constructor(
         "RETRY_DOCUMENT" -> config.sync!!.retry(params["documentRef"]?.toString() ?: "", params["documentType"].asStr())
             .also { exec.execute { reportSyncNow() } }
         "EXECUTE_REPAIR" -> config.localData!!.repair(params["repairId"]?.toString() ?: "", params)
+        "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE" -> runDatabase(type, params)
         else -> SmOutcome.failed("NOT_SUPPORTED")
+    }
+
+    private fun runDatabase(type: String, params: Map<String, Any?>): SmOutcome {
+        val db = config.localData?.database() ?: return SmOutcome.failed("NOT_SUPPORTED")
+        return try {
+            SmOutcome.ok(when (type) {
+                "DB_SCHEMA" -> db.schema()
+                "DB_ROWS" -> db.rows(params["table"]?.toString() ?: "", params["offset"].asInt() ?: 0, params["limit"].asInt() ?: 50,
+                    params["search"].asStr(), params["orderBy"].asStr(), params["desc"] == true)
+                "DB_SELECT" -> db.select(params["sql"]?.toString() ?: "", params["limit"].asInt() ?: 200)
+                else -> {
+                    @Suppress("UNCHECKED_CAST")
+                    db.write(params["op"]?.toString() ?: "", params["table"]?.toString() ?: "", (params["rowid"] as? Number)?.toLong(), params["values"] as? Map<String, Any?>)
+                }
+            })
+        } catch (e: IllegalArgumentException) {
+            SmOutcome.failed(e.message ?: "BAD_REQUEST")
+        } catch (e: Exception) {
+            SmOutcome.failed("DB_ERROR", mapOf("message" to (e.message ?: e.toString()).take(300)))
+        }
     }
 
     /** Uploads in parts with a checksum; a part that fails is sent again (the server replaces it). */
