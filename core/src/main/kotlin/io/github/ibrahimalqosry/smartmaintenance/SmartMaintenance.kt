@@ -703,6 +703,9 @@ class SmartMaintenance private constructor(
             // Nothing new to show: wait on the server for support's taps (it answers the moment one comes)
             if (watching && !body.containsKey("frame") && "screen.control" in s.scopes && "SCREEN_CONTROL" in capabilities) body["wait"] = true
             val r = call("screen", body)
+            // The user tapped Stop (or the session ended) while this request waited on the server: keep the banner off
+            val cur = session
+            if (cur == null || cur.id != s.id || cur.state != "active") { screenOff(); return }
             if (body.containsKey("frame")) lastFrame = hash
             val now = r["watching"] == true
             val width = r["width"].asInt() ?: 320
