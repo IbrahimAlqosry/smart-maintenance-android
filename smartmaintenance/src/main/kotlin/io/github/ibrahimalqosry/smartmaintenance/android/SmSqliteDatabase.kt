@@ -116,6 +116,75 @@ open class SmSqliteDatabase(private val file: () -> File) : SmDatabase {
         }
     }
 
+    override val canAdmin: Boolean get() = true
+
+    override fun writeMany(op: String, table: String, rowids: List<Long>?, values: Map<String, Any?>?): Map<String, Any?> = use(false) { db ->
+        db.beginTransaction()
+        try {
+            val t = table(db, table)
+            val cols = columns(db, t).map { it["name"] as String }.toSet()
+            val v = values ?: emptyMap()
+            v.keys.forEach { require(it in cols) { "NO_SUCH_COLUMN" } }
+            val out: Map<String, Any?> = if (op == "truncate") {
+                val n = db.compileStatement("DELETE FROM ${q(t)}").use { it.executeUpdateDelete() }
+                mapOf("op" to op, "table" to t, "changed" to n)
+            } else {
+                val ids = (rowids ?: emptyList()).take(500)
+                require(ids.isNotEmpty()) { "NO_SUCH_ROW" }
+                val inList = ids.joinToString(", ") { "?" }
+                val before = db.rawQuery("SELECT rowid AS __rowid, * FROM ${q(t)} WHERE rowid IN ($inList)", ids.map { it.toString() }.toTypedArray()).use { c ->
+                    buildList { while (c.moveToNext()) add(c.columnNames.indices.associate { c.getColumnName(it) to cell(c, it) }) }
+                }
+                val n = when (op) {
+                    "deleteMany" -> db.compileStatement("DELETE FROM ${q(t)} WHERE rowid IN ($inList)").use { st -> ids.forEachIndexed { i, id -> st.bindLong(i + 1, id) }; st.executeUpdateDelete() }
+                    "updateMany" -> {
+                        require(v.isNotEmpty()) { "BAD_OP" }
+                        db.compileStatement("UPDATE ${q(t)} SET ${v.keys.joinToString(", ") { "${q(it)} = ?" }} WHERE rowid IN ($inList)").use { st ->
+                            var i = 1
+                            for (x in v.values) { when (x) { null -> st.bindNull(i); is Boolean -> st.bindLong(i, if (x) 1 else 0); is Long -> st.bindLong(i, x); is Int -> st.bindLong(i, x.toLong()); is Number -> st.bindDouble(i, x.toDouble()); else -> st.bindString(i, x.toString()) }; i++ }
+                            ids.forEach { st.bindLong(i++, it) }
+                            st.executeUpdateDelete()
+                        }
+                    }
+                    else -> throw IllegalArgumentException("BAD_OP")
+                }
+                fit(linkedMapOf("op" to op, "table" to t, "changed" to n, "rows" to before.toMutableList()), 50000)
+            }
+            db.setTransactionSuccessful()
+            out
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun exec(sql: String, limit: Int): Map<String, Any?> = use(false) { db ->
+        val s = sql.trim().replace(Regex(";\\s*$"), "")
+        require(s.isNotEmpty()) { "BAD_SQL" }
+        db.beginTransaction()
+        try {
+            // A statement that returns rows (SELECT, PRAGMA, … RETURNING) gives them back; anything else says how many rows changed
+            val returnsRows = Regex("^(select|with|pragma|explain)\\b", RegexOption.IGNORE_CASE).containsMatchIn(s) || Regex("\\breturning\\b", RegexOption.IGNORE_CASE).containsMatchIn(s)
+            val out = if (returnsRows) {
+                val max = limit.coerceIn(1, 500)
+                db.rawQuery(s, null).use { c ->
+                    val cols = c.columnNames.toList()
+                    val list = mutableListOf<List<Any?>>()
+                    var total = 0
+                    while (c.moveToNext()) { if (total < max) list += cols.indices.map { cell(c, it) }; total++ }
+                    fit(linkedMapOf("columns" to cols, "rows" to list, "total" to total, "truncated" to (total > max)))
+                }
+            } else {
+                db.execSQL(s)
+                val n = db.rawQuery("SELECT changes()", null).use { it.moveToFirst(); it.getLong(0) }
+                mapOf("columns" to emptyList<String>(), "rows" to emptyList<Any?>(), "total" to 0, "changed" to n)
+            }
+            db.setTransactionSuccessful()
+            out
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     companion object {
         private val IDENT = Regex("^[A-Za-z_][A-Za-z0-9_]{0,63}$")
         private fun q(name: String) = "\"" + name.replace("\"", "\"\"") + "\""

@@ -52,7 +52,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.7")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.8")
 }
 ```
 
@@ -307,14 +307,18 @@ as parameters, like `{"queryId": "unsent_invoices"}`. Backups are up to 20 MB.
 them, and runs read-only queries. Add the commands to `capabilities`:
 
 ```kotlin
-capabilities = listOf(/* … */ "CREATE_BACKUP", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE"),
+capabilities = listOf(/* … */ "CREATE_BACKUP", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE", "DB_EXEC"),
 ```
 
 - Reading (`DB_SCHEMA`, `DB_ROWS`, `DB_SELECT`) needs the user to tick **Look at this app's data on this device**. The
   database is opened read-only for it.
 - `DB_WRITE` lets support edit, add or delete one row at a time, only when the user ticks **Change data in this app for
   me**. QosriStudio takes a backup first, each change runs in a transaction against the table's real columns, and the
-  audit log keeps the row before and after. Leave `DB_WRITE` out to keep support read-only.
+  audit log keeps the row before and after. Leave `DB_WRITE` out to keep support read-only. Since 0.3.8 it also changes
+  or deletes many ticked rows at once (up to 500) and empties a table.
+- `DB_EXEC` (0.3.8) lets support run any one SQL statement: UPDATE or DELETE many rows, and change the structure (create,
+  rename or drop tables and columns, add indexes). Same rules: the user's **Change data** tick, a backup first, the
+  audit log, and a Care permission of its own (**Run any SQL and change tables**). Leave it out if support shouldn't.
 - Not SQLite (or another file)? Implement `database()` in your `SmLocalDataAdapter` with your own `SmDatabase`, or
   return null to turn the tab off.
 

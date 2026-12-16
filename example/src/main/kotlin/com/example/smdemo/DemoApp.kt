@@ -41,7 +41,7 @@ class DemoApp : Application() {
                 build = build,
                 // What support may ask for in a help session (the user still ticks each one):
                 // health, logs, the approved queries, a backup for DB Studio, and seeing / using the screen
-                capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "QUERY_LOCAL_DATA", "CREATE_BACKUP", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE", "SCREEN_VIEW", "SCREEN_CONTROL"),
+                capabilities = listOf("GET_APP_HEALTH", "GET_LOGS", "QUERY_LOCAL_DATA", "CREATE_BACKUP", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE", "DB_EXEC", "SCREEN_VIEW", "SCREEN_CONTROL"),
                 localData = ShopData(app),
                 health = SmHealth { mapOf("invoices" to shop.count(), "unsent" to shop.unsent().size) },
                 deviceName = p.getString("deviceName", null)?.takeIf { it.isNotBlank() },

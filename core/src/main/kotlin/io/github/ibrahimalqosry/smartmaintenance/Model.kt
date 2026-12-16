@@ -3,7 +3,7 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.3.7"
+const val SDK_VERSION = "0.3.8"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
@@ -14,6 +14,7 @@ val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
     "DB_ROWS" to "db.read",
     "DB_SELECT" to "db.read",
     "DB_WRITE" to "db.write",
+    "DB_EXEC" to "db.write",
     "CREATE_BACKUP" to "backup.create",
     "RETRY_DOCUMENT" to "sync.retry",
     "EXECUTE_REPAIR" to "repair.execute",
@@ -136,6 +137,12 @@ interface SmDatabase {
     fun select(sql: String, limit: Int): Map<String, Any?>
     /** One change (update, insert or delete) with the row before and after. */
     fun write(op: String, table: String, rowid: Long?, values: Map<String, Any?>?): Map<String, Any?>
+    /** Many rows: deleteMany or updateMany (rowids, up to 500), or truncate (every row). {op, table, changed, rows?} */
+    fun writeMany(op: String, table: String, rowids: List<Long>?, values: Map<String, Any?>?): Map<String, Any?> = throw IllegalArgumentException("NOT_SUPPORTED")
+    /** DB_EXEC: one SQL statement of any kind. {columns, rows, total, changed?} */
+    fun exec(sql: String, limit: Int): Map<String, Any?> = throw IllegalArgumentException("NOT_SUPPORTED")
+    /** Whether [exec] and [writeMany] work (DB_EXEC is only offered then). */
+    val canAdmin: Boolean get() = false
 }
 
 /** The app's sync engine stays the owner of its documents. */

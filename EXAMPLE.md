@@ -23,7 +23,7 @@ The project builds against this repo's SDK source. In your own app, use the publ
 dependencyResolutionManagement { repositories { google(); mavenCentral(); maven("https://jitpack.io") } }
 
 // app/build.gradle.kts
-implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.7")
+implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.8")
 ```
 
 ## Flutter demo → native Android: the same features

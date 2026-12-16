@@ -543,6 +543,7 @@ class SmartMaintenance private constructor(
                 "RETRY_DOCUMENT" -> config.sync != null
                 "QUERY_LOCAL_DATA", "CREATE_BACKUP", "EXECUTE_REPAIR" -> config.localData != null
                 "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE" -> config.localData?.database() != null
+                "DB_EXEC" -> config.localData?.database()?.canAdmin == true
                 "SCREEN_VIEW", "SCREEN_CONTROL" -> screenHost != null
                 else -> SM_COMMAND_SCOPES.containsKey(it)
             }
@@ -853,7 +854,7 @@ class SmartMaintenance private constructor(
         "RETRY_DOCUMENT" -> config.sync!!.retry(params["documentRef"]?.toString() ?: "", params["documentType"].asStr())
             .also { exec.execute { reportSyncNow() } }
         "EXECUTE_REPAIR" -> config.localData!!.repair(params["repairId"]?.toString() ?: "", params)
-        "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE" -> runDatabase(type, params)
+        "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE", "DB_EXEC" -> runDatabase(type, params)
         else -> SmOutcome.failed("NOT_SUPPORTED")
     }
 
@@ -865,7 +866,12 @@ class SmartMaintenance private constructor(
                 "DB_ROWS" -> db.rows(params["table"]?.toString() ?: "", params["offset"].asInt() ?: 0, params["limit"].asInt() ?: 50,
                     params["search"].asStr(), params["orderBy"].asStr(), params["desc"] == true)
                 "DB_SELECT" -> db.select(params["sql"]?.toString() ?: "", params["limit"].asInt() ?: 200)
-                else -> {
+                "DB_EXEC" -> db.exec(params["sql"]?.toString() ?: "", params["limit"].asInt() ?: 200)
+                else -> if (params["op"] in listOf("deleteMany", "updateMany", "truncate")) {
+                    @Suppress("UNCHECKED_CAST")
+                    db.writeMany(params["op"].toString(), params["table"]?.toString() ?: "", (params["rowids"] as? List<*>)?.mapNotNull { (it as? Number)?.toLong() },
+                        params["values"] as? Map<String, Any?>)
+                } else {
                     @Suppress("UNCHECKED_CAST")
                     db.write(params["op"]?.toString() ?: "", params["table"]?.toString() ?: "", (params["rowid"] as? Number)?.toLong(), params["values"] as? Map<String, Any?>)
                 }
