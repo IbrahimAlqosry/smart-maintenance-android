@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.LinearLayout
+import io.github.ibrahimalqosry.smartmaintenance.SmTexts
 import io.github.ibrahimalqosry.smartmaintenance.SmartMaintenance
+import io.github.ibrahimalqosry.smartmaintenance.android.SmBannerOptions
 import io.github.ibrahimalqosry.smartmaintenance.android.SmHelp
 import io.github.ibrahimalqosry.smartmaintenance.android.SmScreenAndroid
 import java.util.concurrent.TimeUnit
@@ -70,6 +72,18 @@ class MainActivity : Activity() {
         action("💬", "Get help", "Ask support, read them the code, then Allow") {
             // The user ticks what support may do (including seeing and using this app's screen) and gets a code
             SmHelp.show(this)
+        }
+        // The SDK's words follow the app's language; try the four built in
+        action("🌐", "Language: ${SmTexts.current.language}", "Get help and the banner in English, Arabic, Spanish or French") {
+            val next = SmTexts.LANGUAGES[(SmTexts.LANGUAGES.indexOf(SmTexts.current.language) + 1) % SmTexts.LANGUAGES.size]
+            SmTexts.use(next)
+            render()
+        }
+        // Where the "Support can see this app" banner sits; the user can also drag it and tap it to shrink it
+        val top = SmScreenAndroid.banner.position == SmBannerOptions.Position.TOP
+        action("📍", "Banner: ${if (top) "top" else "bottom"}", "Tap to move the screen-sharing banner") {
+            SmScreenAndroid.banner.position = if (top) SmBannerOptions.Position.BOTTOM else SmBannerOptions.Position.TOP
+            render()
         }
 
         list.addView(Ui.gap(this, 8))

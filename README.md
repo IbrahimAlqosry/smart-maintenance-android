@@ -25,8 +25,10 @@ Android 8.0 (API 26) or newer. No third-party dependencies.
 - [Remote help: how a session works](#remote-help-how-a-session-works)
 - [Get help: the ready-made dialog](#get-help-the-ready-made-dialog)
 - [Get help: your own screen](#get-help-your-own-screen)
+- [Your app's language](#your-apps-language)
 - [Let support open your database (DB Studio)](#let-support-open-your-database-db-studio)
 - [Let support see and use the app's screen](#let-support-see-and-use-the-apps-screen)
+- [The screen-sharing banner: position, size, your own](#the-screen-sharing-banner-position-size-your-own)
 - [Repairs (approved by a second admin)](#repairs-approved-by-a-second-admin)
 - [Stuck documents (offline sync)](#stuck-documents-offline-sync)
 - [App health](#app-health)
@@ -52,7 +54,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.8")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.9")
 }
 ```
 
@@ -259,19 +261,57 @@ keeps a **Stop** button visible the whole time.
 
 ## Get help: your own screen
 
+Build the whole flow in your own design (your branding, your permission prompts) instead of `SmHelp.show`:
+
 ```kotlin
 val sm = SmartMaintenance.instance ?: return
+val t = SmTexts.current                       // the words in the app's language (see below), or use your own
+
+// 1. What to offer: the permissions this build supports, with the words to show for each
+val offered: List<String> = sm.offeredScopes()            // e.g. health.read, logs.read, db.read, screen.view…
+offered.forEach { addCheckbox(it, t.scope(it), checked = it == "health.read" || it == "logs.read") }
+
+// 2. Follow the session: called on a background thread whenever it changes
 sm.addSessionListener { s ->
-    // null, or s.state: requested (show s.code) → claimed (s.operatorName asks; show Allow) → active (until s.expiresAt)
-    // → revoked / closed / expired. Called on a background thread: post to the UI thread.
-    runOnUiThread { render(s) }
+    runOnUiThread {
+        when (s?.state) {
+            null -> showAskScreen()
+            "requested" -> showCode(s.code, s.codeExpiresAt)                  // the user reads it to support
+            "claimed" -> showAllowPrompt(s.operatorName, s.scopes, s.minutes) // ask before support starts
+            "active" -> showHelping(s.operatorName, s.scopes, s.expiresAt)    // keep a Stop button visible
+            else -> showEnded(s.state)                                        // revoked, closed or expired
+        }
+    }
 }
-sm.requestHelp(listOf("health.read", "logs.read", "backup.create"), 30) { s, error -> /* show s?.code */ }
-sm.allow()                                    // the user taps Allow; sm.allow(listOf("health.read")) allows fewer
-sm.stop()                                     // the user taps Stop (keep it visible)
+
+// 3. Know when support is watching the screen (and whether they control it)
+sm.addScreenListener { watching, control -> runOnUiThread { showScreenNotice(watching, control) } }
+
+// 4. The user's choices
+sm.requestHelp(chosenScopes, minutes = 30) { s, error -> /* show s?.code, or the error */ }
+sm.allow()                              // the user taps Allow; sm.allow(listOf("health.read")) allows fewer
+sm.stop()                               // the user taps Stop: ends the session (or the request) at once
 ```
 
-Each call also returns a `Future`, for Java or blocking code.
+`sm.session` is the session now, `sm.screenWatched` and `sm.screenControlled` the screen state. Each call also returns
+a `Future`, for Java or blocking code. Remove your listeners with `removeSessionListener` / `removeScreenListener`.
+
+## Your app's language
+
+Every word the SDK shows (the Get help dialog, the screen-sharing banner and the permission names) follows the app's
+language. English, Arabic, Spanish and French are built in; Arabic is laid out right to left.
+
+```kotlin
+SmTexts.use("ar")                                        // e.g. at start and when the user changes language
+SmTexts.use(SmTexts.forLanguage("fr").copy(              // or your own wording for any text
+    bannerControl = "Notre support voit et contrôle l’app",
+    scopes = SmTexts.forLanguage("fr").scopes + ("screen.view" to "Voir mon écran"),
+))
+SmTexts.use(SmTexts().copy(language = "de", stop = "Beenden", bannerWatching = "Der Support sieht diese App" /* … */))
+```
+
+Without a call the phone's language is used when it's built in, otherwise English. A change shows at once, even on a
+banner already on screen. Care shows support the language the app uses, in the session's health.
 
 ## Let support open your database (DB Studio)
 
@@ -322,6 +362,52 @@ capabilities = listOf(/* … */ "CREATE_BACKUP", "DB_SCHEMA", "DB_ROWS", "DB_SEL
 - Not SQLite (or another file)? Implement `database()` in your `SmLocalDataAdapter` with your own `SmDatabase`, or
   return null to turn the tab off.
 
+### Your own database layer (Room, SQLCipher, SQLDelight…)
+
+`SmSqliteBackup` opens the SQLite file by name. If your app uses Room, an encrypted SQLCipher database, SQLDelight or
+its own connection pool, let the **app** run each statement instead: the SDK never opens the file, so you keep your
+connection, threads, encryption key and rules.
+
+```kotlin
+class ShopData(private val context: Context) : SmLocalDataAdapter {
+    override fun database(): SmDatabase = SmSqlDatabase(
+        // Room (and SQLCipher for Room): the app's own open database
+        SmSupportSqlExecutor { AppDatabase.get(context).openHelper.writableDatabase },
+        allowChanges = true,                       // false: support may only look
+        allowAnySql = true,                        // false: no DB_EXEC, no many-row changes
+        hiddenTables = setOf("sessions", "tokens"),  // never listed, opened or named in a query
+        guard = { r ->                             // your own rule, checked before anything runs
+            if (r.command == "DB_EXEC" && r.sql!!.contains("DROP", ignoreCase = true)) "NOT_ALLOWED" else null
+        },
+    )
+}
+```
+
+For anything else, implement `SmSqlExecutor` yourself; the SDK builds the whole App database tab on it:
+
+```kotlin
+class MyExecutor(private val db: net.zetetic.database.sqlcipher.SQLiteDatabase) : SmSqlExecutor {
+    override fun query(sql: String, args: List<Any?>) = db.rawQuery(sql, args.toTypedArray()).use { it.toSmRows() }
+    override fun execute(sql: String, args: List<Any?>): Int {
+        db.execSQL(sql, args.toTypedArray())
+        return db.rawQuery("SELECT changes()", null).use { it.moveToFirst(); it.getInt(0) }
+    }
+    override fun <T> transaction(block: () -> T): T {
+        db.beginTransaction()
+        try { return block().also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+    }
+}
+```
+
+- `query` returns rows (`SmSqlRows(columns, rows)`; `Cursor.toSmRows()` makes one), `execute` returns the rows changed,
+  `transaction` runs a block all or nothing. They are called on the SDK's thread, one at a time.
+- Throw `IllegalArgumentException("NOT_ALLOWED")` (or any code) to refuse: support sees the code. Any other exception
+  shows as `DB_ERROR` with its message.
+- `SmSupportSqlExecutor` needs `androidx.sqlite` in the app; Room brings it, the SDK doesn't add it.
+- The other commands stay yours: keep `backup()` and `query()` in the same adapter (a Room app can copy its file after
+  `PRAGMA wal_checkpoint(FULL)`; an encrypted copy opens in DB Studio only with its key).
+- Not SQL at all (Realm, files)? Implement `SmDatabase` directly.
+
 ## Let support see and use the app's screen
 
 In a help session, support can watch your app's screen in QosriStudio and, if the user allows it, tap, scroll and
@@ -338,8 +424,8 @@ SmScreenAndroid.mask(binding.cardNumber)
 ```
 
 **What the user sees:** "See this app's screen" and "Tap and type in this app for me" in the Get help dialog (not
-ticked by default). While support watches, a red banner at the bottom says "Support can see this app" (or "…and
-control this app") with **Stop**. Support sees the banner in the picture too.
+ticked by default). While support watches, a red banner says "Support can see this app" (or "…and control this app")
+with **Stop**, in the app's language. Support sees the banner in the picture too.
 
 **What support sees:** **Care → Session → The app's screen → Watch the screen**. With control: click = tap,
 right-click = long press, the mouse wheel scrolls, plus a text box, Backspace, Enter and Back.
@@ -357,6 +443,35 @@ their view, since Android can't tell they are passwords).
   320 px wide, or 540 px when support picks Sharp). The server keeps only the newest one, not recorded, and deletes it when the session ends.
 - Control needs the user's `screen.control`, a team admin with two-step sign-in, and is written to the audit log (what
   kind of input, never the text typed).
+
+## The screen-sharing banner: position, size, your own
+
+The banner is on by default at the bottom. Change it any time, even while it shows:
+
+```kotlin
+SmScreenAndroid.banner.position = SmBannerOptions.Position.TOP  // off your bottom navigation and buttons
+SmScreenAndroid.banner.bottomOffsetDp = 64                       // or stay at the bottom, above a 64 dp bar
+SmScreenAndroid.banner.startSmall = true                         // start as a small pill: "● Support  Stop"
+SmScreenAndroid.banner.canShrink = true                          // the user taps the words to shrink or grow it
+SmScreenAndroid.banner.draggable = true                          // the user drags it (sideways too when small)
+SmScreenAndroid.banner.color = Color.parseColor("#1E3A8A")
+```
+
+Where the user moved it and whether they shrank it is kept until the session ends. Its words follow `SmTexts`.
+
+**Your own notice instead:** turn the SDK's banner off and show yours when support watches. It must say that support
+can see (and control) the app, and keep a **Stop** visible:
+
+```kotlin
+SmScreenAndroid.banner.visible = false
+SmartMaintenance.instance?.addScreenListener { watching, control ->
+    runOnUiThread {
+        myNotice.isVisible = watching
+        myNotice.text = if (control) SmTexts.current.bannerControl else SmTexts.current.bannerWatching
+    }
+}
+myNoticeStop.setOnClickListener { SmartMaintenance.instance?.stop() }
+```
 
 ## Repairs (approved by a second admin)
 

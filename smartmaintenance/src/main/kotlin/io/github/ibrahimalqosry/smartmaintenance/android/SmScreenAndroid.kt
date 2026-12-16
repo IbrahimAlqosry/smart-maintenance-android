@@ -39,6 +39,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.ibrahimalqosry.smartmaintenance.SmFrame
 import io.github.ibrahimalqosry.smartmaintenance.SmScreenHost
+import io.github.ibrahimalqosry.smartmaintenance.SmTexts
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.Collections
@@ -49,6 +50,16 @@ import java.util.concurrent.TimeUnit
 class SmScreenAndroid internal constructor(app: Application, private val maxWidth: Int = 540) : SmScreenHost {
     companion object {
         private val masked: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+
+        /**
+         * How the "Support can see this app" banner looks and where it sits. Change it any time, even while it shows:
+         * ```kotlin
+         * SmScreenAndroid.banner.position = SmBannerOptions.Position.TOP   // away from your bottom navigation
+         * SmScreenAndroid.banner.startSmall = true                         // a small pill; tapping it shows the text
+         * ```
+         * The words follow `SmTexts.use("ar")` (the app's language).
+         */
+        @JvmField val banner = SmBannerOptions()
 
         /** Paints this view black in the pictures support sees (card numbers, personal data...). Password fields are
          *  hidden without it. */
@@ -73,13 +84,19 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
     private val main = Handler(Looper.getMainLooper())
     private val copier by lazy { HandlerThread("sm-screen").apply { start() }.let { Handler(it.looper) } }
     @Volatile private var top: WeakReference<Activity>? = null
-    private var banner: View? = null
+    private var banner_: View? = null
     private var bannerText: TextView? = null
     private var showing = false
     private var control = false
     private var onStop: Runnable? = null
+    private var small: Boolean? = null // the user's choice this session (null: banner.startSmall)
+    private var dragY = 0f             // how far the user moved it (kept while the session runs)
+    private var dragX = 0f
 
     init {
+        val redraw = { main.post { if (showing) top?.get()?.let { showBanner(it) } } }
+        SmTexts.onChange { redraw() }
+        banner.onChange = { redraw() }
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(a: Activity) {
                 top = WeakReference(a)
@@ -363,43 +380,97 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
             val changed = watching != showing || control != this.control
             showing = watching
             this.control = control
-            if (!watching) removeBanner()
-            else if (changed || banner == null) top?.get()?.let { showBanner(it) }
+            if (!watching) { removeBanner(); small = null; dragX = 0f; dragY = 0f }
+            else if (changed || banner_ == null) top?.get()?.let { showBanner(it) }
         }
     }
 
-    @SuppressLint("SetTextI18n")
+    @SuppressLint("ClickableViewAccessibility")
     private fun showBanner(a: Activity) {
         removeBanner()
+        if (!banner.visible) return // the app shows its own notice (with a Stop that calls SmartMaintenance.stop())
         val content = a.window?.decorView as? FrameLayout ?: return
         val d = a.resources.displayMetrics.density
+        val t = SmTexts.current
+        val isSmall = small ?: banner.startSmall
         val text = TextView(a).apply {
             setTextColor(Color.WHITE)
-            textSize = 13f
-            text = if (control) "Support can see and control this app" else "Support can see this app"
+            textSize = if (isSmall) 12f else 13f
+            text = if (isSmall) "● " + t.bannerShort else if (control) t.bannerControl else t.bannerWatching
+            maxLines = 2
+            contentDescription = if (control) t.bannerControl else t.bannerWatching
+            // Tapping the words switches between the full banner and a small pill
+            if (banner.canShrink) setOnClickListener { small = !isSmall; showBanner(a) }
         }
         val stop = Button(a).apply {
-            this.text = "Stop"
+            this.text = t.stop
+            isAllCaps = false
             setTextColor(Color.WHITE)
             background = null
+            minWidth = 0
+            minimumWidth = 0
+            setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
             setOnClickListener { onStop?.run() }
         }
         val bar = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((16 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
-            background = GradientDrawable().apply { setColor(Color.parseColor("#B3261E")); cornerRadius = 24 * d }
+            layoutDirection = if (t.rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setPaddingRelative((16 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+            background = GradientDrawable().apply { setColor(banner.color); cornerRadius = 24 * d }
             elevation = 8 * d
-            addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            alpha = if (isSmall) 0.92f else 1f
+            addView(text, if (isSmall) LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(stop)
         }
-        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+        val top = banner.position == SmBannerOptions.Position.TOP
+        val vertical = if (top) Gravity.TOP else Gravity.BOTTOM
+        val width = if (isSmall) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+        val lp = FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, vertical or Gravity.CENTER_HORIZONTAL).apply {
             val m = (8 * d).toInt()
-            setMargins(m, m, m, m + navBar(a))
+            if (top) setMargins(m, m + statusBar(a), m, m) else setMargins(m, m, m, m + navBar(a) + (banner.bottomOffsetDp * d).toInt())
         }
         content.addView(bar, lp)
-        banner = bar
+        bar.translationY = dragY
+        bar.translationX = if (isSmall) dragX else 0f
+        if (banner.draggable) {
+            // Drag it anywhere on the screen; a short tap still reaches the words and Stop
+            val slop = 8 * d
+            var downX = 0f
+            var downY = 0f
+            var startX = 0f
+            var startY = 0f
+            var moving = false
+            val drag = View.OnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = bar.translationX; startY = bar.translationY; moving = false; false }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!moving && (Math.abs(e.rawY - downY) > slop || Math.abs(e.rawX - downX) > slop)) moving = true
+                        if (moving) {
+                            val h = content.height.toFloat()
+                            bar.translationY = (startY + e.rawY - downY).coerceIn(-h + bar.height * 2, h - bar.height * 2).let { if (top) it.coerceAtLeast(0f) else it.coerceAtMost(0f) }
+                            if (isSmall) bar.translationX = (startX + e.rawX - downX).coerceIn(-content.width / 2f + bar.width / 2f, content.width / 2f - bar.width / 2f)
+                            dragY = bar.translationY
+                            dragX = bar.translationX
+                        }
+                        moving
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (moving) { v.cancelLongPress(); v.isPressed = false }; moving }
+                    else -> false
+                }
+            }
+            bar.setOnTouchListener(drag)
+            text.setOnTouchListener(drag)
+        }
+        banner_ = bar
         bannerText = text
+    }
+
+    private fun statusBar(a: Activity): Int {
+        val insets = a.window?.decorView?.rootWindowInsets ?: return 0
+        @Suppress("DEPRECATION")
+        return insets.systemWindowInsetTop
     }
 
     private fun navBar(a: Activity): Int {
@@ -409,8 +480,8 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
     }
 
     private fun removeBanner() {
-        banner?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        banner = null
+        banner_?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        banner_ = null
         bannerText = null
     }
 

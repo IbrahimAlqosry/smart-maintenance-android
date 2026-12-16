@@ -3,7 +3,7 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.3.8"
+const val SDK_VERSION = "0.3.9"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
@@ -230,6 +230,11 @@ interface SmScreenHost {
 
 fun interface SmSessionListener {
     fun changed(session: SmSession?)
+}
+
+/** Screen sharing: [watching] support sees the app now; [control] they may also tap and type. */
+fun interface SmScreenListener {
+    fun changed(watching: Boolean, control: Boolean)
 }
 
 /** Called on the SDK's background thread with the answer, or the error. */

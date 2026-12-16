@@ -506,6 +506,7 @@ class SmartMaintenance private constructor(
             put("queuedBytes", bytes)
             put("droppedEvents", store.droppedCount())
             put("sendingEnabled", sendingEnabled)
+            put("language", SmTexts.current.language) // the language the SDK shows the user (Care shows it in the session)
             (cleanForSending(extra) as? Map<*, *>)?.forEach { (k, v) -> put(k.toString(), v) }
         }
     }
@@ -563,6 +564,32 @@ class SmartMaintenance private constructor(
     /** Called (on the SDK thread) whenever the session changes; null when there is none. */
     fun addSessionListener(l: SmSessionListener) { listeners.add(l) }
     fun removeSessionListener(l: SmSessionListener) { listeners.remove(l) }
+
+    private val screenListeners = java.util.concurrent.CopyOnWriteArrayList<SmScreenListener>()
+    @Volatile private var screenShown = false
+    @Volatile private var screenControl = false
+
+    /** Called (on the SDK thread) when support starts or stops watching the screen, or gets or loses control. */
+    fun addScreenListener(l: SmScreenListener) { screenListeners.add(l) }
+    fun removeScreenListener(l: SmScreenListener) { screenListeners.remove(l) }
+
+    /** Whether support is watching the screen now, and whether they may tap and type. */
+    val screenWatched: Boolean get() = screenShown
+    val screenControlled: Boolean get() = screenControl
+
+    private fun screenStatus(watching: Boolean, control: Boolean) {
+        try { screenHost?.status(watching, control) { stop() } } catch (_: Exception) {}
+        if (watching == screenShown && control == screenControl) return
+        screenShown = watching
+        screenControl = control
+        for (l in screenListeners) try { l.changed(watching, control) } catch (_: Exception) {}
+    }
+
+    /**
+     * For your own "Get help" screen: the permissions this build can offer (from `capabilities`), in a sensible order.
+     * Show each with `SmTexts.current.scope(it)`; health.read and logs.read are the usual defaults.
+     */
+    fun offeredScopes(): List<String> = capabilities.mapNotNull { SM_COMMAND_SCOPES[it] ?: SM_SCREEN_SCOPES[it] }.distinct()
 
     private fun emit(s: SmSession?) {
         session = s
@@ -681,7 +708,7 @@ class SmartMaintenance private constructor(
         screenTimer = null
         watching = false
         lastFrame = null
-        try { screenHost?.status(false, false) {} } catch (_: Exception) {}
+        screenStatus(false, false)
     }
 
     private fun screenTick() {
@@ -716,7 +743,7 @@ class SmartMaintenance private constructor(
             watching = now
             // Control needs both: the server says so and the user allowed it on this device
             val control = r["control"] == true && "screen.control" in s.scopes && "SCREEN_CONTROL" in capabilities
-            host.status(now, control) { stop() }
+            screenStatus(now, control)
             val inputs = r["inputs"].asList()?.mapNotNull { it.asMap() }.orEmpty()
             if (control && inputs.isNotEmpty()) {
                 inputs.forEach { e -> try { host.play(e) } catch (_: Exception) {} }

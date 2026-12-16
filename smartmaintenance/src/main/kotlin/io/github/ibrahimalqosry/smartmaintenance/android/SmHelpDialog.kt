@@ -21,9 +21,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import io.github.ibrahimalqosry.smartmaintenance.SM_COMMAND_SCOPES
-import io.github.ibrahimalqosry.smartmaintenance.SM_SCREEN_SCOPES
-import io.github.ibrahimalqosry.smartmaintenance.SM_SCOPE_TEXT
+import io.github.ibrahimalqosry.smartmaintenance.SmTexts
 import io.github.ibrahimalqosry.smartmaintenance.SmApiException
 import io.github.ibrahimalqosry.smartmaintenance.SmSession
 import io.github.ibrahimalqosry.smartmaintenance.SmSessionListener
@@ -38,7 +36,7 @@ object SmHelp {
     fun show(activity: Activity, minutes: List<Int> = listOf(15, 30, 60)) {
         val sm = SmartMaintenance.instance
         if (sm == null) {
-            Toast.makeText(activity, "Help isn’t available right now.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, SmTexts.current.unavailable, Toast.LENGTH_SHORT).show()
             return
         }
         SmHelpDialog(activity, sm, minutes).show()
@@ -51,7 +49,8 @@ class SmHelpDialog(
     private val minuteChoices: List<Int> = listOf(15, 30, 60),
 ) : Dialog(activity) {
     private val main = Handler(Looper.getMainLooper())
-    private val offered = sm.capabilities.mapNotNull { SM_COMMAND_SCOPES[it] ?: SM_SCREEN_SCOPES[it] }.distinct()
+    private val offered = sm.offeredScopes()
+    private val t get() = SmTexts.current
     private val chosen = offered.filter { it == "health.read" || it == "logs.read" }.toMutableSet()
     private var minutes = if (30 in minuteChoices) 30 else minuteChoices.first()
     private var consent: MutableSet<String>? = null
@@ -65,9 +64,10 @@ class SmHelpDialog(
     private val accent = Color.parseColor("#3D5AFE")
 
     init {
-        setTitle("Get help")
+        setTitle(t.getHelp)
         val pad = dp(24)
         body.setPadding(pad, pad, pad, pad)
+        body.layoutDirection = if (t.rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         setContentView(ScrollView(activity).apply { addView(body) })
         setOnShowListener { sm.addSessionListener(listener) }
         setOnDismissListener { sm.removeSessionListener(listener) }
@@ -105,7 +105,7 @@ class SmHelpDialog(
     }
 
     private fun scopeBox(scope: String, set: MutableSet<String>) = CheckBox(activity).apply {
-        text = SM_SCOPE_TEXT[scope] ?: scope
+        text = t.scope(scope)
         isChecked = scope in set
         setOnCheckedChangeListener { _, on -> if (on) set.add(scope) else set.remove(scope); render() }
     }
@@ -119,7 +119,7 @@ class SmHelpDialog(
         action { e ->
             main.post {
                 busy = false
-                error = e?.let { if (it is SmApiException) it.message else "Something went wrong. Try again." }
+                error = e?.let { if (it is SmApiException) it.message else t.tryAgain }
                 render()
             }
         }
@@ -140,27 +140,27 @@ class SmHelpDialog(
     }
 
     private fun ask() {
-        body.addView(text("Get help from support", 20f, bold = true))
-        body.addView(text("Choose what support may do. You can stop at any time."))
+        body.addView(text(t.askTitle, 20f, bold = true))
+        body.addView(text(t.askText))
         offered.forEach { body.addView(scopeBox(it, chosen)) }
-        body.addView(text("For how long", 14f, bold = true))
+        body.addView(text(t.howLong, 14f, bold = true))
         val group = RadioGroup(activity).apply { orientation = RadioGroup.HORIZONTAL }
         minuteChoices.forEach { m ->
             group.addView(RadioButton(activity).apply {
                 id = View.generateViewId()
-                text = "$m min"
+                text = t.minutes.format(m)
                 isChecked = m == minutes
                 setOnClickListener { minutes = m }
             })
         }
         body.addView(group)
-        body.addView(button(if (busy) "Asking…" else "Ask for help", accent, chosen.isNotEmpty()) {
+        body.addView(button(if (busy) t.asking else t.ask, accent, chosen.isNotEmpty()) {
             work { done -> sm.requestHelp(chosen.toList(), minutes) { _, e -> done(e) } }
         })
     }
 
     private fun waiting(s: SmSession) {
-        body.addView(text("Read this code to support", 18f, bold = true))
+        body.addView(text(t.codeTitle, 18f, bold = true))
         val code = s.code ?: "…"
         body.addView(text(if (code.length == 8) code.substring(0, 4) + " " + code.substring(4) else code, 36f, bold = true, center = true).apply {
             letterSpacing = 0.1f
@@ -169,34 +169,34 @@ class SmHelpDialog(
             textDirection = View.TEXT_DIRECTION_LTR
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         })
-        body.addView(text("It works once, for 10 minutes. Waiting for support…", 14f))
-        body.addView(button("Stop", red) { work { done -> sm.stop { _, e -> done(e) } } })
+        body.addView(text(t.codeText, 14f))
+        body.addView(button(t.stop, red) { work { done -> sm.stop { _, e -> done(e) } } })
     }
 
     private fun claimed(s: SmSession) {
-        val who = s.operatorName ?: "Support"
+        val who = s.operatorName ?: t.support
         val set = consent ?: s.scopes.toMutableSet().also { consent = it }
-        body.addView(text("$who from support wants to help", 18f, bold = true))
-        body.addView(text("They may do only what you allow, for ${s.minutes} minutes:"))
+        body.addView(text(t.wantsToHelp.format(who), 18f, bold = true))
+        body.addView(text(t.onlyWhatYouAllow.format(s.minutes)))
         s.scopes.forEach { body.addView(scopeBox(it, set)) }
-        body.addView(button(if (busy) "Allowing…" else "Allow", accent, set.isNotEmpty()) {
+        body.addView(button(if (busy) t.allowing else t.allow, accent, set.isNotEmpty()) {
             work { done -> sm.allow(set.toList()) { _, e -> done(e) } }
         })
-        body.addView(button("Stop", red) { work { done -> sm.stop { _, e -> done(e) } } })
+        body.addView(button(t.stop, red) { work { done -> sm.stop { _, e -> done(e) } } })
     }
 
     private fun active(s: SmSession) {
-        body.addView(text("${s.operatorName ?: "Support"} is helping", 18f, bold = true))
-        s.scopes.forEach { body.addView(text("✓ " + (SM_SCOPE_TEXT[it] ?: it), 14f)) }
+        body.addView(text(t.helping.format(s.operatorName ?: t.support), 18f, bold = true))
+        s.scopes.forEach { body.addView(text("✓ " + t.scope(it), 14f)) }
         s.expiresAt?.let {
-            body.addView(text("Until " + DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(it), 14f))
+            body.addView(text(t.until.format(DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(it)), 14f))
         }
-        body.addView(button("Stop now", red) { work { done -> sm.stop { _, e -> done(e) } } })
+        body.addView(button(t.stopNow, red) { work { done -> sm.stop { _, e -> done(e) } } })
     }
 
     private fun ended(s: SmSession) {
-        body.addView(text("Help ended", 18f, bold = true))
-        body.addView(text(if (s.state == "expired") "The time you allowed is over." else "Support can no longer do anything in the app."))
-        body.addView(button("Close", accent) { dismiss() })
+        body.addView(text(t.ended, 18f, bold = true))
+        body.addView(text(if (s.state == "expired") t.timeOver else t.noLonger))
+        body.addView(button(t.close, accent) { dismiss() })
     }
 }

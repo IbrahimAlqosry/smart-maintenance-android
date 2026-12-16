@@ -125,4 +125,30 @@ class SmScreenAndroidTest {
         assertNull(host.bannerShown())
         assertFalse(stopped)
     }
+
+    @Test
+    fun `the banner speaks the app's language, moves to the top and shrinks`() {
+        val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
+        Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            io.github.ibrahimalqosry.smartmaintenance.SmTexts.use("ar")
+            host.status(true, true) {}
+            idle()
+            assertEquals("الدعم يرى هذا التطبيق ويتحكم فيه", host.bannerShown())
+            SmScreenAndroid.banner.position = SmBannerOptions.Position.TOP
+            SmScreenAndroid.banner.startSmall = true
+            idle()
+            assertEquals("● الدعم", host.bannerShown())
+            SmScreenAndroid.banner.visible = false
+            idle()
+            assertNull("the app shows its own notice", host.bannerShown())
+        } finally {
+            io.github.ibrahimalqosry.smartmaintenance.SmTexts.use("en")
+            SmScreenAndroid.banner.visible = true
+            SmScreenAndroid.banner.startSmall = false
+            SmScreenAndroid.banner.position = SmBannerOptions.Position.BOTTOM
+            host.status(false, false) {}
+            idle()
+        }
+    }
 }

@@ -27,6 +27,10 @@ kotlin { jvmToolchain(17) }
 
 dependencies {
     api(project(":core"))
+    // Only for SmSupportSqlExecutor (Room / SupportSQLiteDatabase); apps that use it already have it
+    compileOnly("androidx.sqlite:sqlite:2.4.0")
+    testImplementation("androidx.sqlite:sqlite:2.4.0")
+    testImplementation("androidx.sqlite:sqlite-framework:2.4.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
 }
