@@ -69,6 +69,18 @@ class SqlDatabaseTest {
         assertTrue(ex.seen.isNotEmpty())
     }
 
+    @Test fun `column filters must all match, together with the search`() {
+        val db = SmSqlDatabase(shop())
+        assertEquals(true, db.supportsFilters)
+        assertEquals(1L, db.rows("invoices", 0, 50, null, null, false, mapOf("ref" to "-3"))["total"])
+        assertEquals(1L, db.rows("invoices", 0, 50, "INV", null, false, mapOf("ref" to "2"))["total"])
+        // An unknown column is ignored, never put into the SQL
+        assertEquals(4L, db.rows("invoices", 0, 50, null, null, false, mapOf("x\"; DROP" to "1"))["total"])
+        val (where, args) = smWhere(listOf("a", "b"), "x", mapOf("b" to "y", "c" to "z"))
+        assertEquals(" WHERE (CAST(\"a\" AS TEXT) LIKE ? OR CAST(\"b\" AS TEXT) LIKE ?) AND CAST(\"b\" AS TEXT) LIKE ?", where)
+        assertEquals(listOf("%x%", "%x%", "%y%"), args)
+    }
+
     @Test fun `changes rows, many rows and any SQL in transactions`() {
         val db = SmSqlDatabase(shop())
         val up = db.write("update", "invoices", 1, mapOf("total" to 99.0, "paid" to true))

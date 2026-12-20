@@ -3,7 +3,7 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.3.9"
+const val SDK_VERSION = "0.4.0"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
@@ -143,7 +143,25 @@ interface SmDatabase {
     fun exec(sql: String, limit: Int): Map<String, Any?> = throw IllegalArgumentException("NOT_SUPPORTED")
     /** Whether [exec] and [writeMany] work (DB_EXEC is only offered then). */
     val canAdmin: Boolean get() = false
+    /** A page of rows where each column in [filters] must contain its text too (the filter box under each column name). */
+    fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean, filters: Map<String, String>?): Map<String, Any?> =
+        rows(table, offset, limit, search, orderBy, desc)
+    /** Whether the [rows] with filters really filters (the built-in databases do). */
+    val supportsFilters: Boolean get() = false
 }
+
+/** A change to the app's data that support wants to make. The user is asked before it runs; nothing changes unless they allow it. */
+data class SmChange(
+    /** DB_WRITE or DB_EXEC. */
+    val type: String,
+    /** update, insert, delete, updateMany, deleteMany or truncate (DB_WRITE). */
+    val op: String? = null,
+    val table: String? = null,
+    /** How many rows (many-row changes). */
+    val count: Int? = null,
+    /** The SQL (DB_EXEC). */
+    val sql: String? = null,
+)
 
 /** The app's sync engine stays the owner of its documents. */
 interface SmSyncAdapter {
@@ -226,6 +244,10 @@ interface SmScreenHost {
 
     /** Show (or hide) the "Support can see this app" banner with a Stop button that calls [onStop]. */
     fun status(watching: Boolean, control: Boolean, onStop: Runnable)
+
+    /** Asks the user about [change] over the app and waits up to [timeoutMs]: true allow, false refuse, null no answer /
+     *  can't ask. Called on the SDK's background thread. */
+    fun ask(change: SmChange, timeoutMs: Long): Boolean? = null
 }
 
 fun interface SmSessionListener {

@@ -112,16 +112,17 @@ open class SmSqlDatabase @JvmOverloads constructor(
         })
     }
 
-    override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean): Map<String, Any?> {
+    override val supportsFilters: Boolean get() = true
+
+    override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean): Map<String, Any?> =
+        rows(table, offset, limit, search, orderBy, desc, null)
+
+    override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean, filters: Map<String, String>?): Map<String, Any?> {
         checkGuard(SmSqlRequest("DB_ROWS", table = table))
         val t = table(table)
         val cols = columns(t).map { it["name"] as String }
-        var where = ""
-        val args = mutableListOf<Any?>()
-        if (!search.isNullOrEmpty()) {
-            where = " WHERE " + cols.joinToString(" OR ") { "CAST(${q(it)} AS TEXT) LIKE ?" }
-            repeat(cols.size) { args += "%$search%" }
-        }
+        val (where, found) = smWhere(cols, search, filters)
+        val args = found.toMutableList<Any?>()
         val order = if (orderBy != null && orderBy in cols) " ORDER BY ${q(orderBy)}${if (desc) " DESC" else ""}" else " ORDER BY rowid"
         val total = one("SELECT count(*) FROM ${q(t)}$where", args)
         val from = offset.coerceAtLeast(0)
@@ -247,4 +248,17 @@ open class SmSqlDatabase @JvmOverloads constructor(
             return out
         }
     }
+}
+
+/** The WHERE for the search box (any column) and the column filters (each must match); unknown columns are ignored. */
+fun smWhere(cols: List<String>, search: String?, filters: Map<String, String>?): Pair<String, List<String>> {
+    val parts = mutableListOf<String>()
+    val args = mutableListOf<String>()
+    fun q(n: String) = "\"" + n.replace("\"", "\"\"") + "\""
+    if (!search.isNullOrEmpty()) {
+        parts += "(" + cols.joinToString(" OR ") { "CAST(${q(it)} AS TEXT) LIKE ?" } + ")"
+        repeat(cols.size) { args += "%$search%" }
+    }
+    filters?.forEach { (c, v) -> if (v.isNotEmpty() && c in cols) { parts += "CAST(${q(c)} AS TEXT) LIKE ?"; args += "%$v%" } }
+    return (if (parts.isEmpty()) "" else " WHERE " + parts.joinToString(" AND ")) to args
 }

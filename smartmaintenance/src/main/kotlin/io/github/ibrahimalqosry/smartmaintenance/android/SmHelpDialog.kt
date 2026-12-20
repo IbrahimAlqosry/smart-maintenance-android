@@ -187,7 +187,20 @@ class SmHelpDialog(
 
     private fun active(s: SmSession) {
         body.addView(text(t.helping.format(s.operatorName ?: t.support), 18f, bold = true))
-        s.scopes.forEach { body.addView(text("✓ " + t.scope(it), 14f)) }
+        // The user turns any permission on or off while support helps
+        body.addView(text(t.permissions, 15f, bold = true))
+        body.addView(text(t.permissionsHint, 13f))
+        (sm.offeredScopes() + s.scopes.filter { it !in sm.offeredScopes() }).forEach { sc ->
+            body.addView(android.widget.Switch(activity).apply {
+                text = t.scope(sc)
+                isChecked = sc in s.scopes
+                isEnabled = !busy
+                setOnCheckedChangeListener { _, on ->
+                    val next = if (on) s.scopes + sc else s.scopes - sc
+                    work { done -> sm.updateScopes(next) { _, e -> done(e) } }
+                }
+            })
+        }
         s.expiresAt?.let {
             body.addView(text(t.until.format(DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(it)), 14f))
         }

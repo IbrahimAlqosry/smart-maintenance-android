@@ -37,6 +37,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.ibrahimalqosry.smartmaintenance.SmChange
 import io.github.ibrahimalqosry.smartmaintenance.SmFrame
 import io.github.ibrahimalqosry.smartmaintenance.SmScreenHost
 import io.github.ibrahimalqosry.smartmaintenance.SmTexts
@@ -370,6 +371,48 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
             a.dispatchTouchEvent(e)
             e.recycle()
         }
+    }
+
+    // ---------------------------------------------------------------- asking before a change to the app's data
+
+    override fun ask(change: SmChange, timeoutMs: Long): Boolean? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null // never block the screen
+        val answer = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+        val done = java.util.concurrent.CountDownLatch(1)
+        var dialog: android.app.AlertDialog? = null
+        main.post {
+            val a = top?.get()
+            if (a == null || a.isFinishing) { done.countDown(); return@post }
+            val t = SmTexts.current
+            val table = change.table ?: ""
+            val what = when (change.op) {
+                "update" -> t.changeRow.format(table)
+                "insert" -> t.addRow.format(table)
+                "delete" -> t.deleteRow.format(table)
+                "updateMany" -> t.changeRows.format(change.count ?: 0, table)
+                "deleteMany" -> t.deleteRows.format(change.count ?: 0, table)
+                "truncate" -> t.emptyTable.format(table)
+                else -> t.runSql
+            }
+            val msg = buildString {
+                append(what)
+                change.sql?.takeIf { it.isNotBlank() }?.let { append("\n\n").append(it.take(600)) }
+                append("\n\n").append(t.backupTaken)
+            }
+            dialog = android.app.AlertDialog.Builder(a)
+                .setTitle(t.changeTitle)
+                .setMessage(msg)
+                .setCancelable(false)
+                .setPositiveButton(t.changeAllow) { _, _ -> answer.set(true); done.countDown() }
+                .setNegativeButton(t.changeRefuse) { _, _ -> answer.set(false); done.countDown() }
+                .create().also {
+                    if (t.rtl) it.window?.decorView?.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    it.show()
+                }
+        }
+        val answered = done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!answered) main.post { try { dialog?.dismiss() } catch (_: Exception) {} }
+        return answer.get()
     }
 
     // ---------------------------------------------------------------- the banner

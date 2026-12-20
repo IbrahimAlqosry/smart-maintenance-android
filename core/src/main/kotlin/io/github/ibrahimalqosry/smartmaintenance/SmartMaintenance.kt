@@ -631,6 +631,42 @@ class SmartMaintenance private constructor(
         session!!
     }
 
+    /**
+     * Asks the user before support changes the app's data (each DB_WRITE, and each DB_EXEC that isn't a read). Called on the
+     * SDK's background thread; return true to allow. By default SmScreenAndroid asks over the app. Without either, changes
+     * are refused: the user must always be asked.
+     */
+    @Volatile var approveChange: ((SmChange) -> Boolean)? = null
+
+    /** The user turns permissions on or off while the session runs (the built-in Get help screen does it with switches).
+     *  Turning off screen.view stops screen sharing at once. */
+    @JvmOverloads
+    fun updateScopes(scopes: List<String>, callback: SmCallback<SmSession>? = null): Future<SmSession> = run(callback) {
+        val s = session ?: throw IllegalStateException("No session.")
+        val r = call("session_scopes", mapOf("sessionId" to s.id, "scopes" to scopes))
+        setSession(r["session"])
+        session!!
+    }
+
+    /** null = allowed (or nothing to ask); otherwise the refusal to send back. */
+    private fun askFirst(type: String, params: Map<String, Any?>): SmOutcome? {
+        val sql = params["sql"]?.toString()?.trim() ?: ""
+        if (type == "DB_EXEC" && Regex("^(select|with|pragma|explain)\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql)) return null
+        if (type != "DB_WRITE" && type != "DB_EXEC") return null
+        val change = SmChange(type, params["op"]?.toString(), params["table"]?.toString(), (params["rowids"] as? List<*>)?.size,
+            if (type == "DB_EXEC") sql else null)
+        val own = approveChange
+        val answer: Boolean? = try {
+            if (own != null) own(change) else screenHost?.ask(change, 120_000L)
+        } catch (_: Exception) { null }
+        return when {
+            answer == true -> null
+            answer == false -> SmOutcome.failed("USER_REFUSED", mapOf("message" to "The user didn’t allow this change."))
+            own == null && screenHost == null -> SmOutcome.failed("NEEDS_APPROVAL", mapOf("message" to "The app can’t ask the user (no screen host and no approveChange)."))
+            else -> SmOutcome.failed("NO_ANSWER", mapOf("message" to "The user didn’t answer within 2 minutes."))
+        }
+    }
+
     /** The user taps Stop. Works in every state. */
     @JvmOverloads
     fun stop(callback: SmCallback<Unit>? = null): Future<Unit> = run(callback) {
@@ -834,7 +870,8 @@ class SmartMaintenance private constructor(
             }
         }
         val out = runWithTimeout(id, type, check.params)
-        var resultJson = out.result?.let { Json.stringify(cleanForSending(it)) }
+        // Database answers are already sized by the adapter (under 60 KB): sent whole, not cut to 20 items like other results
+        var resultJson = out.result?.let { Json.stringify(if (type.startsWith("DB_")) it else cleanForSending(it)) }
         if (resultJson != null && resultJson.toByteArray(Charsets.UTF_8).size > 60 * 1024) {
             // Too big to send inline: it goes up as an artifact
             resultJson = try {
@@ -887,11 +924,18 @@ class SmartMaintenance private constructor(
 
     private fun runDatabase(type: String, params: Map<String, Any?>): SmOutcome {
         val db = config.localData?.database() ?: return SmOutcome.failed("NOT_SUPPORTED")
+        askFirst(type, params)?.let { return it }
         return try {
             SmOutcome.ok(when (type) {
                 "DB_SCHEMA" -> db.schema()
-                "DB_ROWS" -> db.rows(params["table"]?.toString() ?: "", params["offset"].asInt() ?: 0, params["limit"].asInt() ?: 50,
-                    params["search"].asStr(), params["orderBy"].asStr(), params["desc"] == true)
+                "DB_ROWS" -> {
+                    val f = (params["filters"] as? Map<*, *>)?.entries?.associate { "${it.key}" to "${it.value}" }
+                    if (f != null && db.supportsFilters) {
+                        db.rows(params["table"]?.toString() ?: "", params["offset"].asInt() ?: 0, params["limit"].asInt() ?: 50,
+                            params["search"].asStr(), params["orderBy"].asStr(), params["desc"] == true, f) + ("filtered" to true)
+                    } else db.rows(params["table"]?.toString() ?: "", params["offset"].asInt() ?: 0, params["limit"].asInt() ?: 50,
+                        params["search"].asStr(), params["orderBy"].asStr(), params["desc"] == true)
+                }
                 "DB_SELECT" -> db.select(params["sql"]?.toString() ?: "", params["limit"].asInt() ?: 200)
                 "DB_EXEC" -> db.exec(params["sql"]?.toString() ?: "", params["limit"].asInt() ?: 200)
                 else -> if (params["op"] in listOf("deleteMany", "updateMany", "truncate")) {

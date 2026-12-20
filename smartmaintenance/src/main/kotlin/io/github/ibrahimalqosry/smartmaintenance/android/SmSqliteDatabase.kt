@@ -6,6 +6,7 @@ package io.github.ibrahimalqosry.smartmaintenance.android
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import io.github.ibrahimalqosry.smartmaintenance.SmDatabase
+import io.github.ibrahimalqosry.smartmaintenance.smWhere
 import org.json.JSONObject
 import java.io.File
 
@@ -49,15 +50,15 @@ open class SmSqliteDatabase(private val file: () -> File) : SmDatabase {
         })
     }
 
-    override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean): Map<String, Any?> = use(true) { db ->
+    override val supportsFilters: Boolean get() = true
+
+    override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean): Map<String, Any?> =
+        rows(table, offset, limit, search, orderBy, desc, null)
+
+    override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean, filters: Map<String, String>?): Map<String, Any?> = use(true) { db ->
         val t = table(db, table)
         val cols = columns(db, t).map { it["name"] as String }
-        var where = ""
-        val args = mutableListOf<String>()
-        if (!search.isNullOrEmpty()) {
-            where = " WHERE " + cols.joinToString(" OR ") { "CAST(${q(it)} AS TEXT) LIKE ?" }
-            repeat(cols.size) { args += "%$search%" }
-        }
+        val (where, args) = smWhere(cols, search, filters)
         val order = if (orderBy != null && orderBy in cols) " ORDER BY ${q(orderBy)}${if (desc) " DESC" else ""}" else " ORDER BY rowid"
         val total = db.rawQuery("SELECT count(*) FROM ${q(t)}$where", args.toTypedArray()).use { it.moveToFirst(); it.getLong(0) }
         val from = offset.coerceAtLeast(0)

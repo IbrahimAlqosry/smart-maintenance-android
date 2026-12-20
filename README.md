@@ -27,6 +27,9 @@ Android 8.0 (API 26) or newer. No third-party dependencies.
 - [Get help: your own screen](#get-help-your-own-screen)
 - [Your app's language](#your-apps-language)
 - [Let support open your database (DB Studio)](#let-support-open-your-database-db-studio)
+- [Support asks before changing data](#support-asks-before-changing-data)
+- [Permissions during the session](#permissions-during-the-session)
+- [Filter by column](#filter-by-column)
 - [Let support see and use the app's screen](#let-support-see-and-use-the-apps-screen)
 - [The screen-sharing banner: position, size, your own](#the-screen-sharing-banner-position-size-your-own)
 - [Repairs (approved by a second admin)](#repairs-approved-by-a-second-admin)
@@ -54,7 +57,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.3.9")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.4.0")
 }
 ```
 
@@ -407,6 +410,30 @@ class MyExecutor(private val db: net.zetetic.database.sqlcipher.SQLiteDatabase) 
 - The other commands stay yours: keep `backup()` and `query()` in the same adapter (a Room app can copy its file after
   `PRAGMA wal_checkpoint(FULL)`; an encrypted copy opens in DB Studio only with its key).
 - Not SQL at all (Realm, files)? Implement `SmDatabase` directly.
+
+## Support asks before changing data
+
+Every change support sends to your app's data (a row edited, added or deleted, many rows at once, an emptied table, or
+any SQL that changes something) is shown to the user first, over your app, in the app's language ("Support wants to
+change data in this app · Delete 3 rows from invoices", **Allow this change** / **Don’t allow**). It runs only if they
+allow it; no answer in 2 minutes counts as no. With `SmScreenAndroid` installed this needs no code. To ask in your own way
+(called on the SDK's background thread; return true to allow):
+
+```kotlin
+SmartMaintenance.instance.approveChange = { change -> myApprovalScreen.askAndWait(change) }
+```
+
+Without either, changes are refused (`NEEDS_APPROVAL`): the user is always asked.
+
+## Permissions during the session
+
+While support helps, the Get help screen shows a switch for each permission. From your own screen:
+`SmartMaintenance.instance.updateScopes(listOf("db.read", "health.read"))`. Turning off `screen.view` stops sharing at once.
+
+## Filter by column
+
+The App database tab has a filter box under each column name. `SmSqliteDatabase` and `SmSqlDatabase` filter for you; your
+own `SmDatabase` can too by overriding `rows(..., filters)` and `supportsFilters`.
 
 ## Let support see and use the app's screen
 
