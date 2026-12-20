@@ -113,7 +113,7 @@ class SmScreenAndroidTest {
     }
 
     @Test
-    fun `the bar: a running session, then sharing with Stop sharing and End session`() {
+    fun `the bar shows a running session, then sharing with Stop sharing and End session`() {
         val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
         val a = Robolectric.buildActivity(Activity::class.java).setup().get()
         var stoppedSharing = false

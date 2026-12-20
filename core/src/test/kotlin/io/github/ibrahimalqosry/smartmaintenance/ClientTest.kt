@@ -251,7 +251,7 @@ class ClientTest {
     }
 
     @Test
-    fun `Stop sharing ends only the sharing: the session keeps running and the bar says so`() {
+    fun `Stop sharing ends only the sharing, the session keeps running and the bar says so`() {
         var scopes = listOf("screen.view", "screen.control", "health.read")
         val fake = Fake { c ->
             when (c.action) {
