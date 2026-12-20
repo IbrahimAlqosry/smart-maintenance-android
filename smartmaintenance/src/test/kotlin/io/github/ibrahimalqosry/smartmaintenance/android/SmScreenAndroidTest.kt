@@ -113,17 +113,57 @@ class SmScreenAndroidTest {
     }
 
     @Test
-    fun `a banner with Stop shows while support watches`() {
+    fun `the bar: a running session, then sharing with Stop sharing and End session`() {
         val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
-        Robolectric.buildActivity(Activity::class.java).setup()
-        var stopped = false
-        host.status(true, true) { stopped = true }
+        val a = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var stoppedSharing = false
+        var ended = false
+        fun button(text: String): android.widget.Button? {
+            fun find(v: android.view.View): android.widget.Button? = when {
+                v is android.widget.Button && v.text.toString() == text -> v
+                v is ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it)) }
+                else -> null
+            }
+            return find(a.window.decorView)
+        }
+        host.session(true, false, false, Runnable { stoppedSharing = true }, Runnable { ended = true })
+        idle()
+        assertEquals("A support session is running", host.bannerShown())
+        assertNull("nothing is shared", button("Stop sharing"))
+        host.session(true, true, true, Runnable { stoppedSharing = true }, Runnable { ended = true })
         idle()
         assertEquals("Support can see and control this app", host.bannerShown())
-        host.status(false, false) {}
+        button("Stop sharing")!!.performClick()
+        assertTrue(stoppedSharing)
+        assertFalse("stopping the sharing doesn't end the session", ended)
+        button("End session")!!.performClick()
+        assertTrue(ended)
+        host.session(false, false, false, Runnable {}, Runnable {})
         idle()
         assertNull(host.bannerShown())
-        assertFalse(stopped)
+    }
+
+    @Test
+    fun `an app dialog is in the picture and gets support's taps`() {
+        val host = SmScreenAndroid(RuntimeEnvironment.getApplication())
+        val a = Robolectric.buildActivity(Activity::class.java).setup().get()
+        a.setContentView(android.view.View(a).apply { setBackgroundColor(android.graphics.Color.WHITE) })
+        var tapped = false
+        val box = android.view.View(a).apply {
+            setBackgroundColor(android.graphics.Color.GREEN)
+            setOnClickListener { tapped = true }
+        }
+        val d = android.app.Dialog(a)
+        d.setContentView(box, ViewGroup.LayoutParams(300, 300))
+        d.show()
+        idle()
+        assertTrue("the dialog is a window of its own", host.dialogCount(a) >= 1)
+        val p = IntArray(2).also { box.getLocationOnScreen(it) }
+        val root = a.window.decorView
+        val r = IntArray(2).also { root.getLocationOnScreen(it) }
+        host.play(mapOf("t" to "tap", "x" to (p[0] - r[0] + 150.0) / root.width, "y" to (p[1] - r[1] + 150.0) / root.height))
+        idle()
+        assertTrue("the tap reached the dialog, not the screen under it", tapped)
     }
 
     @Test

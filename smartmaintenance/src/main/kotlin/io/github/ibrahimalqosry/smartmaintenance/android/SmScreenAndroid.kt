@@ -15,6 +15,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -45,6 +46,7 @@ import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -87,9 +89,11 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
     @Volatile private var top: WeakReference<Activity>? = null
     private var banner_: View? = null
     private var bannerText: TextView? = null
-    private var showing = false
+    private var showing = false  // a session runs: the bar is up
+    private var sharing = false  // the screen is shared too
     private var control = false
-    private var onStop: Runnable? = null
+    private var onStopSharing: Runnable? = null
+    private var onEnd: Runnable? = null
     private var small: Boolean? = null // the user's choice this session (null: banner.startSmall)
     private var dragY = 0f             // how far the user moved it (kept while the session runs)
     private var dragX = 0f
@@ -155,6 +159,8 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         val black = Paint().apply { color = Color.BLACK }
         Canvas(full).apply {
             for (m in masks) drawRect(m, black)
+            // Dialogs, menus and bottom sheets are windows of their own: drawn on top where they really are
+            for (w in onMain { windowsOver(activity) } ?: emptyList()) drawWindow(this, w, black)
             // The field support is typing into, outlined so they see where their text goes
             if (ring != null) {
                 val d = root.resources.displayMetrics.density
@@ -175,6 +181,71 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         }
         full.recycle()
         return null
+    }
+
+    /** One of the app's windows over the activity (a dialog, a menu, a bottom sheet): where it sits in the activity's window. */
+    private class Win(val view: View, val params: WindowManager.LayoutParams?, val x: Int, val y: Int)
+
+    /** The app's other windows over [a], bottom to top. Read from WindowManagerGlobal; none if this Android hides it. */
+    private fun windowsOver(a: Activity): List<Win> {
+        val root = a.window?.decorView ?: return emptyList()
+        val views: List<View>
+        val params: List<WindowManager.LayoutParams?>
+        try {
+            val c = Class.forName("android.view.WindowManagerGlobal")
+            val g = c.getMethod("getInstance").invoke(null)
+            @Suppress("UNCHECKED_CAST")
+            views = ArrayList(c.getDeclaredField("mViews").apply { isAccessible = true }.get(g) as List<View>)
+            @Suppress("UNCHECKED_CAST")
+            params = ArrayList(c.getDeclaredField("mParams").apply { isAccessible = true }.get(g) as List<WindowManager.LayoutParams?>)
+        } catch (_: Throwable) { return emptyList() }
+        val app = a.window?.attributes?.token
+        val mine = setOfNotNull(app, root.windowToken, root.applicationWindowToken)
+        val base = IntArray(2).also { root.getLocationOnScreen(it) }
+        val out = ArrayList<Win>()
+        for (i in views.indices) {
+            val v = views[i]
+            if (v === root || !v.isShown || v.width == 0 || v.height == 0) continue
+            val p = params.getOrNull(i)
+            // Only this activity's own windows (its dialogs and popups), never another screen's
+            if (p?.token == null || p.token !in mine) continue
+            val at = IntArray(2).also { v.getLocationOnScreen(it) }
+            out.add(Win(v, p, at[0] - base[0], at[1] - base[1]))
+        }
+        return out
+    }
+
+    /** Draws one window into the picture: the dim behind a dialog, then the window, then its password fields in black. */
+    private fun drawWindow(c: Canvas, w: Win, black: Paint) {
+        val p = w.params
+        if (p != null && p.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) {
+            c.drawColor(Color.argb((p.dimAmount.coerceIn(0f, 1f) * 255).toInt(), 0, 0, 0))
+        }
+        val box = Rect(w.x, w.y, w.x + w.view.width, w.y + w.view.height)
+        // A window the app marked secure is black in the picture
+        if (p != null && p.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) { c.drawRect(box, black); return }
+        val drawn = onMain {
+            c.save(); c.translate(w.x.toFloat(), w.y.toFloat())
+            try { w.view.draw(c); true } catch (_: Exception) { false } finally { c.restore() }
+        } ?: false
+        if (!drawn && Build.VERSION.SDK_INT >= 34) copyWindow(w.view)?.let { b ->
+            // Hardware bitmaps can't be drawn by hand: copy what the window really shows, centred on it
+            c.drawBitmap(b, w.x - (b.width - w.view.width) / 2f, w.y - (b.height - w.view.height) / 2f, null)
+            b.recycle()
+        }
+        val masks = onMain { masksOf(w.view) } ?: emptyList()
+        for (m in masks) c.drawRect(Rect(m.left + w.x, m.top + w.y, m.right + w.x, m.bottom + w.y), black)
+    }
+
+    @android.annotation.TargetApi(34)
+    private fun copyWindow(v: View): Bitmap? {
+        val got = CountDownLatch(1)
+        var out: Bitmap? = null
+        try {
+            val req = PixelCopy.Request.Builder.ofWindow(v).build()
+            PixelCopy.request(req, Executor { copier.post(it) }) { r -> if (r.status == PixelCopy.SUCCESS) out = r.bitmap; got.countDown() }
+        } catch (_: Exception) { return null }
+        return if (got.await(2, TimeUnit.SECONDS)) out else null
     }
 
     /** Where password fields and masked views are, in window pixels. */
@@ -292,7 +363,7 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                             e.replace(s, end, text)
                         } else null
                         // Not an EditText (Compose, a custom view): as key presses. Mask password fields there with mask()
-                        else -> KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())?.forEach { a.dispatchKeyEvent(it) }
+                        else -> KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())?.forEach { key(a, it) }
                     }
                     popField(focused(a))
                 }
@@ -323,8 +394,8 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
                         val action = f.imeOptions and EditorInfo.IME_MASK_ACTION
                         f.onEditorAction(if (action == EditorInfo.IME_ACTION_UNSPECIFIED || action == EditorInfo.IME_ACTION_NONE) EditorInfo.IME_ACTION_DONE else action)
                     } else {
-                        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-                        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                        key(a, KeyEvent(KeyEvent.ACTION_DOWN, code))
+                        key(a, KeyEvent(KeyEvent.ACTION_UP, code))
                     }
                 }
             }
@@ -346,13 +417,24 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         if (System.currentTimeMillis() - typedAt > 4000) return null
         val f = focused(a) ?: return null
         if (!f.isShown || f.width == 0) return null
-        val at = IntArray(2).also { f.getLocationInWindow(it) }
+        // On screen minus where the activity's window is: right for a field in a dialog too
+        val at = IntArray(2).also { f.getLocationOnScreen(it) }
+        val base = IntArray(2).also { a.window?.decorView?.getLocationOnScreen(it) }
+        at[0] -= base[0]; at[1] -= base[1]
         val pad = 4 * f.resources.displayMetrics.density
         return RectF(at[0] - pad, at[1] - pad, at[0] + f.width + pad, at[1] + f.height + pad)
     }
 
     /** The view with the focus: the window's own answer can be null while its view tree knows (seen in tests). */
-    private fun focused(a: Activity): View? = a.currentFocus ?: a.window?.decorView?.findFocus()
+    private fun focused(a: Activity): View? = keyWindow(a)?.findFocus() ?: a.currentFocus ?: a.window?.decorView?.findFocus()
+
+    /** The top window over the activity that takes keys and typing (an open dialog), or null for the activity itself. */
+    private fun keyWindow(a: Activity): View? = windowsOver(a).lastOrNull {
+        val f = it.params?.flags ?: 0
+        f and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0
+    }?.view
+
+    private fun key(a: Activity, e: KeyEvent) { keyWindow(a)?.dispatchKeyEvent(e) ?: a.dispatchKeyEvent(e) }
 
     private fun point(input: Map<String, Any?>): Pair<Float, Float>? {
         val x = (input["x"] as? Number)?.toFloat() ?: return null
@@ -363,14 +445,35 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         }
     }
 
+    private var stroke: Win? = null // the window a finger went down on, until it lifts (null: the activity)
+
     private fun touch(downTime: Long, action: Int, p: Pair<Float, Float>) {
         onMain {
             val a = top?.get() ?: return@onMain null
-            val e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, p.first, p.second, 0)
+            if (action == MotionEvent.ACTION_DOWN) stroke = hit(a, p.first, p.second)
+            val w = stroke?.takeIf { it.view.isAttachedToWindow }
+            val e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, p.first - (w?.x ?: 0), p.second - (w?.y ?: 0), 0)
             e.source = InputDevice.SOURCE_TOUCHSCREEN
-            a.dispatchTouchEvent(e)
+            if (w != null) w.view.dispatchTouchEvent(e) else a.dispatchTouchEvent(e)
             e.recycle()
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) stroke = null
         }
+    }
+
+    /** The window a touch at (x, y) goes to: the top one under it, or an open dialog (it takes touches outside too, to
+     *  close when tapped outside); a popup that only watches outside touches is told, and the touch goes below. */
+    private fun hit(a: Activity, x: Float, y: Float): Win? {
+        for (w in windowsOver(a).asReversed()) {
+            val f = w.params?.flags ?: 0
+            if (f and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0) continue
+            val inside = x >= w.x && y >= w.y && x < w.x + w.view.width && y < w.y + w.view.height
+            if (inside || f and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL == 0) return w
+            if (f and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH != 0) {
+                val out = MotionEvent.obtain(SystemClock.uptimeMillis(), SystemClock.uptimeMillis(), MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0)
+                w.view.dispatchTouchEvent(out); out.recycle()
+            }
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- asking before a change to the app's data
@@ -417,13 +520,18 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
 
     // ---------------------------------------------------------------- the banner
 
-    override fun status(watching: Boolean, control: Boolean, onStop: Runnable) {
+    /** Older callers: a session that is being watched, with one Stop. */
+    override fun status(watching: Boolean, control: Boolean, onStop: Runnable) = session(watching, watching, control, onStop, onStop)
+
+    override fun session(session: Boolean, sharing: Boolean, control: Boolean, onStopSharing: Runnable, onEnd: Runnable) {
         main.post {
-            this.onStop = onStop
-            val changed = watching != showing || control != this.control
-            showing = watching
+            this.onStopSharing = onStopSharing
+            this.onEnd = onEnd
+            val changed = session != showing || sharing != this.sharing || control != this.control
+            showing = session
+            this.sharing = sharing
             this.control = control
-            if (!watching) { removeBanner(); small = null; dragX = 0f; dragY = 0f }
+            if (!session) { removeBanner(); small = null; dragX = 0f; dragY = 0f }
             else if (changed || banner_ == null) top?.get()?.let { showBanner(it) }
         }
     }
@@ -431,7 +539,7 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
     @SuppressLint("ClickableViewAccessibility")
     private fun showBanner(a: Activity) {
         removeBanner()
-        if (!banner.visible) return // the app shows its own notice (with a Stop that calls SmartMaintenance.stop())
+        if (!banner.visible) return // the app shows its own notice (Stop sharing: stopSharing(); End session: stop())
         val content = a.window?.decorView as? FrameLayout ?: return
         val d = a.resources.displayMetrics.density
         val t = SmTexts.current
@@ -439,33 +547,41 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         val text = TextView(a).apply {
             setTextColor(Color.WHITE)
             textSize = if (isSmall) 12f else 13f
-            text = if (isSmall) "● " + t.bannerShort else if (control) t.bannerControl else t.bannerWatching
+            // Sharing: what support can do. A session without sharing: that one is running.
+            val words = if (!sharing) t.bannerSession else if (control) t.bannerControl else t.bannerWatching
+            text = if (isSmall) "● " + t.bannerShort else words
             maxLines = 2
-            contentDescription = if (control) t.bannerControl else t.bannerWatching
+            contentDescription = words
             // Tapping the words switches between the full banner and a small pill
             if (banner.canShrink) setOnClickListener { small = !isSmall; showBanner(a) }
         }
-        val stop = Button(a).apply {
-            this.text = t.stop
+        fun button(words: String, tap: () -> Unit) = Button(a).apply {
+            this.text = words
             isAllCaps = false
             setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             background = null
             minWidth = 0
             minimumWidth = 0
-            setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
-            setOnClickListener { onStop?.run() }
+            setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+            setOnClickListener { tap() }
+        }
+        // Stop sharing ends only the sharing; End session ends the session. Two different actions.
+        val buttons = buildList {
+            if (sharing) add(button(t.stopSharing) { onStopSharing?.run() })
+            if (!sharing || !isSmall) add(button(t.endSession) { onEnd?.run() })
         }
         val bar = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = if (t.rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             setPaddingRelative((16 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
-            background = GradientDrawable().apply { setColor(banner.color); cornerRadius = 24 * d }
+            background = GradientDrawable().apply { setColor(if (sharing) banner.color else banner.sessionColor); cornerRadius = 24 * d }
             elevation = 8 * d
             alpha = if (isSmall) 0.92f else 1f
             addView(text, if (isSmall) LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(stop)
+            for (b in buttons) addView(b)
         }
         val top = banner.position == SmBannerOptions.Position.TOP
         val vertical = if (top) Gravity.TOP else Gravity.BOTTOM
@@ -527,6 +643,9 @@ class SmScreenAndroid internal constructor(app: Application, private val maxWidt
         banner_ = null
         bannerText = null
     }
+
+    /** For tests: how many of the app's windows are over [a]. */
+    internal fun dialogCount(a: Activity): Int = windowsOver(a).size
 
     /** For tests: the banner's text, or null when hidden. */
     internal fun bannerShown(): String? = bannerText?.text?.toString()

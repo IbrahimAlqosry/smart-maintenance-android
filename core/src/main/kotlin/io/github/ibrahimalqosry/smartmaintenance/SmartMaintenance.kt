@@ -539,11 +539,12 @@ class SmartMaintenance private constructor(
     }
 
     val capabilities: List<String>
-        get() = config.capabilities.filter {
+        // DB_TABLES (the light table list) comes with DB_SCHEMA, so apps don't have to add it
+        get() = (config.capabilities + (if ("DB_SCHEMA" in config.capabilities && "DB_TABLES" !in config.capabilities) listOf("DB_TABLES") else emptyList())).filter {
             when (it) {
                 "RETRY_DOCUMENT" -> config.sync != null
                 "QUERY_LOCAL_DATA", "CREATE_BACKUP", "EXECUTE_REPAIR" -> config.localData != null
-                "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE" -> config.localData?.database() != null
+                "DB_TABLES", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE" -> config.localData?.database() != null
                 "DB_EXEC" -> config.localData?.database()?.canAdmin == true
                 "SCREEN_VIEW", "SCREEN_CONTROL" -> screenHost != null
                 else -> SM_COMMAND_SCOPES.containsKey(it)
@@ -577,11 +578,22 @@ class SmartMaintenance private constructor(
     val screenWatched: Boolean get() = screenShown
     val screenControlled: Boolean get() = screenControl
 
+    // The bar over the app: a session runs (End session), and while the screen is shared also Stop sharing
+    private fun bar() {
+        val s = session
+        val active = s != null && s.state == "active"
+        val sharing = active && "screen.view" in s!!.scopes && "SCREEN_VIEW" in capabilities
+        try {
+            screenHost?.session(active, sharing, sharing && screenControl, Runnable { stopSharing() }, Runnable { stop() })
+        } catch (_: Exception) {}
+    }
+
     private fun screenStatus(watching: Boolean, control: Boolean) {
-        try { screenHost?.status(watching, control) { stop() } } catch (_: Exception) {}
-        if (watching == screenShown && control == screenControl) return
+        val changed = watching != screenShown || control != screenControl
         screenShown = watching
         screenControl = control
+        bar()
+        if (!changed) return
         for (l in screenListeners) try { l.changed(watching, control) } catch (_: Exception) {}
     }
 
@@ -593,6 +605,7 @@ class SmartMaintenance private constructor(
 
     private fun emit(s: SmSession?) {
         session = s
+        bar()
         for (l in listeners) try { l.changed(s) } catch (_: Exception) {}
     }
 
@@ -667,7 +680,24 @@ class SmartMaintenance private constructor(
         }
     }
 
-    /** The user taps Stop. Works in every state. */
+    /** The user stops sharing the screen only: support no longer sees or controls the app, and the session keeps
+     *  running (support can still read what the user allowed). End the session itself with [stop]. */
+    @JvmOverloads
+    fun stopSharing(callback: SmCallback<Unit>? = null): Future<Unit> = run(callback) {
+        val s = session ?: return@run
+        if (s.state != "active") return@run
+        screenOff()
+        try {
+            setSession(call("screen_stop", mapOf("sessionId" to s.id))["session"])
+        } catch (_: Exception) {
+            // An older server: take screen sharing off the session's permissions instead (when something else stays)
+            val rest = s.scopes.filter { it != "screen.view" && it != "screen.control" }
+            if (rest.isNotEmpty()) try { setSession(call("session_scopes", mapOf("sessionId" to s.id, "scopes" to rest))["session"]) } catch (_: Exception) {}
+        }
+        bar()
+    }
+
+    /** The user ends the session (End session, or Stop in your own screen). Works in every state. */
     @JvmOverloads
     fun stop(callback: SmCallback<Unit>? = null): Future<Unit> = run(callback) {
         val s = session ?: return@run
@@ -918,7 +948,7 @@ class SmartMaintenance private constructor(
         "RETRY_DOCUMENT" -> config.sync!!.retry(params["documentRef"]?.toString() ?: "", params["documentType"].asStr())
             .also { exec.execute { reportSyncNow() } }
         "EXECUTE_REPAIR" -> config.localData!!.repair(params["repairId"]?.toString() ?: "", params)
-        "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE", "DB_EXEC" -> runDatabase(type, params)
+        "DB_TABLES", "DB_SCHEMA", "DB_ROWS", "DB_SELECT", "DB_WRITE", "DB_EXEC" -> runDatabase(type, params)
         else -> SmOutcome.failed("NOT_SUPPORTED")
     }
 
@@ -927,6 +957,7 @@ class SmartMaintenance private constructor(
         askFirst(type, params)?.let { return it }
         return try {
             SmOutcome.ok(when (type) {
+                "DB_TABLES" -> db.tableList()
                 "DB_SCHEMA" -> db.schema()
                 "DB_ROWS" -> {
                     val f = (params["filters"] as? Map<*, *>)?.entries?.associate { "${it.key}" to "${it.value}" }

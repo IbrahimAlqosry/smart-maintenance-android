@@ -251,6 +251,43 @@ class ClientTest {
     }
 
     @Test
+    fun `Stop sharing ends only the sharing: the session keeps running and the bar says so`() {
+        var scopes = listOf("screen.view", "screen.control", "health.read")
+        val fake = Fake { c ->
+            when (c.action) {
+                "register" -> register(c)
+                "heartbeat" -> 200 to mapOf("session" to "s1")
+                "session_get" -> 200 to mapOf("session" to mapOf("id" to "s1", "state" to "active", "scopes" to scopes, "minutes" to 30))
+                "commands" -> 200 to mapOf("commands" to emptyList<Any>())
+                "screen" -> 200 to mapOf("watching" to true, "control" to true, "inputs" to emptyList<Any>(), "state" to "active")
+                "screen_stop" -> { scopes = listOf("health.read"); 200 to mapOf("session" to mapOf("id" to "s1", "state" to "active", "scopes" to scopes, "minutes" to 30)) }
+                else -> 200 to emptyMap()
+            }
+        }
+        val s = start(fake, caps = listOf("GET_APP_HEALTH", "SCREEN_VIEW", "SCREEN_CONTROL"))
+        val bar = CopyOnWriteArrayList<String>()
+        var stopSharing: Runnable? = null
+        s.screenHost = object : SmScreenHost {
+            override fun capture(maxWidth: Int) = SmFrame("AAAA", "image/png", maxWidth, 780)
+            override fun play(input: Map<String, Any?>) {}
+            override fun status(watching: Boolean, control: Boolean, onStop: Runnable) {}
+            override fun session(session: Boolean, sharing: Boolean, control: Boolean, onStopSharing: Runnable, onEnd: Runnable) {
+                bar.add("$session/$sharing"); stopSharing = onStopSharing
+            }
+        }
+        s.heartbeat().get(5, TimeUnit.SECONDS)
+        until("the bar shows the sharing") { "true/true" in bar }
+        stopSharing!!.run() // the user taps Stop sharing
+        until("stopped") { fake.of("screen_stop").isNotEmpty() && s.session?.scopes == listOf("health.read") }
+        until("the bar shows the session alone") { bar.last() == "true/false" }
+        assertEquals("active", s.session?.state, "the session keeps running")
+        assertTrue(fake.of("session_revoke").isEmpty(), "the session isn't ended")
+        s.stop().get(5, TimeUnit.SECONDS) // End session
+        assertEquals(1, fake.of("session_revoke").size)
+        until("the bar goes") { bar.last() == "false/false" }
+    }
+
+    @Test
     fun `signed commands run once in an active session and bad ones are refused with a reason`() {
         val vectors = Json.parseObject(testVectors().readText())
         val cases = vectors["cases"].asList()!!.map { it.asMap()!! }

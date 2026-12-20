@@ -3,13 +3,14 @@ package io.github.ibrahimalqosry.smartmaintenance
 
 import java.time.Instant
 
-const val SDK_VERSION = "0.4.0"
+const val SDK_VERSION = "0.4.1"
 
 /** Commands this SDK knows, with the scope the user must allow for each (same table as the server). */
 val SM_COMMAND_SCOPES: Map<String, String> = linkedMapOf(
     "GET_APP_HEALTH" to "health.read",
     "GET_LOGS" to "logs.read",
     "QUERY_LOCAL_DATA" to "db.read",
+    "DB_TABLES" to "db.read",
     "DB_SCHEMA" to "db.read",
     "DB_ROWS" to "db.read",
     "DB_SELECT" to "db.read",
@@ -131,6 +132,11 @@ interface SmLocalDataAdapter {
 interface SmDatabase {
     /** {tables: [{name, columns: [{name, type, pk, notNull}], rows, rowid}]} */
     fun schema(): Map<String, Any?>
+    /** Only the table names for the App database tab's list: {tables: [{name}]}. The built-in adapters run one query
+     *  (`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`); for your own
+     *  adapter it comes from [schema] unless you override it. */
+    fun tableList(): Map<String, Any?> =
+        mapOf("tables" to ((schema()["tables"] as? List<*>) ?: emptyList<Any?>()).mapNotNull { (it as? Map<*, *>)?.get("name")?.let { n -> mapOf("name" to n.toString()) } })
     /** A page of rows; each row starts with its rowid. {table, columns, rows, total, offset, truncated?} */
     fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean): Map<String, Any?>
     /** One read-only query. {columns, rows, total, truncated?} */
@@ -244,6 +250,11 @@ interface SmScreenHost {
 
     /** Show (or hide) the "Support can see this app" banner with a Stop button that calls [onStop]. */
     fun status(watching: Boolean, control: Boolean, onStop: Runnable)
+
+    /** The bar over the app: [session] a session runs (End session calls [onEnd]); [sharing] the screen is shared too
+     *  (Stop sharing calls [onStopSharing], which ends only the sharing). By default it falls back to [status]. */
+    fun session(session: Boolean, sharing: Boolean, control: Boolean, onStopSharing: Runnable, onEnd: Runnable) =
+        status(sharing, control, onStopSharing)
 
     /** Asks the user about [change] over the app and waits up to [timeoutMs]: true allow, false refuse, null no answer /
      *  can't ask. Called on the SDK's background thread. */

@@ -57,7 +57,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.4.0")
+    implementation("com.github.IbrahimAlqosry.smart-maintenance-android:smart-maintenance:0.4.1")
 }
 ```
 
@@ -451,8 +451,17 @@ SmScreenAndroid.mask(binding.cardNumber)
 ```
 
 **What the user sees:** "See this app's screen" and "Tap and type in this app for me" in the Get help dialog (not
-ticked by default). While support watches, a red banner says "Support can see this app" (or "…and control this app")
-with **Stop**, in the app's language. Support sees the banner in the picture too.
+ticked by default).
+
+**The bar over the app** (in the app's language), the whole time a session runs:
+- **A session runs, nothing shared:** "A support session is running" with **End session**.
+- **The screen is shared:** "Support can see this app" (or "…and control this app") with **Stop sharing** and
+  **End session**. **Stop sharing** ends only the sharing: support no longer sees or controls the app, and the session
+  keeps running with the other permissions. **End session** ends the session.
+- **After Stop sharing:** back to "A support session is running" with **End session**.
+
+**Dialogs too:** what the app shows over its screen (dialogs, menus, bottom sheets) is in the picture, and support's
+taps and typing reach it.
 
 **What support sees:** **Care → Session → The app's screen → Watch the screen**. With control: click = tap,
 right-click = long press, the mouse wheel scrolls, plus a text box, Backspace, Enter and Back.
@@ -478,16 +487,18 @@ The banner is on by default at the bottom. Change it any time, even while it sho
 ```kotlin
 SmScreenAndroid.banner.position = SmBannerOptions.Position.TOP  // off your bottom navigation and buttons
 SmScreenAndroid.banner.bottomOffsetDp = 64                       // or stay at the bottom, above a 64 dp bar
-SmScreenAndroid.banner.startSmall = true                         // start as a small pill: "● Support  Stop"
+SmScreenAndroid.banner.startSmall = true                         // start as a small pill: "● Support  Stop sharing"
 SmScreenAndroid.banner.canShrink = true                          // the user taps the words to shrink or grow it
 SmScreenAndroid.banner.draggable = true                          // the user drags it (sideways too when small)
-SmScreenAndroid.banner.color = Color.parseColor("#1E3A8A")
+SmScreenAndroid.banner.color = Color.parseColor("#1E3A8A")          // while the screen is shared
+SmScreenAndroid.banner.sessionColor = Color.parseColor("#37474F")   // while a session runs without sharing
 ```
 
 Where the user moved it and whether they shrank it is kept until the session ends. Its words follow `SmTexts`.
 
-**Your own notice instead:** turn the SDK's banner off and show yours when support watches. It must say that support
-can see (and control) the app, and keep a **Stop** visible:
+**Your own notice instead:** turn the SDK's banner off and show yours. While a session runs it must say so and keep
+**End session** visible; while the screen is shared it must say support can see (and control) the app and add
+**Stop sharing**:
 
 ```kotlin
 SmScreenAndroid.banner.visible = false
@@ -497,7 +508,9 @@ SmartMaintenance.instance?.addScreenListener { watching, control ->
         myNotice.text = if (control) SmTexts.current.bannerControl else SmTexts.current.bannerWatching
     }
 }
-myNoticeStop.setOnClickListener { SmartMaintenance.instance?.stop() }
+myStopSharing.setOnClickListener { SmartMaintenance.instance?.stopSharing() } // the session goes on
+myEndSession.setOnClickListener { SmartMaintenance.instance?.stop() }         // ends the session
+// Whether a session runs: SmartMaintenance.instance?.addSessionListener { s -> s?.state == "active" }
 ```
 
 ## Repairs (approved by a second admin)

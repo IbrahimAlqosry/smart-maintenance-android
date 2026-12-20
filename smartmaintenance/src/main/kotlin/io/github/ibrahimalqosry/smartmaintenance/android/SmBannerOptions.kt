@@ -26,13 +26,18 @@ class SmBannerOptions {
     var draggable: Boolean = true
         set(v) { field = v; onChange() }
 
-    /** The banner's colour (red by default, so it's noticed). */
+    /** The banner's colour while the screen is shared (red by default, so it's noticed). */
     var color: Int = Color.parseColor("#B3261E")
+        set(v) { field = v; onChange() }
+
+    /** The bar's colour while a session runs without screen sharing (dark grey by default). */
+    var sessionColor: Int = Color.parseColor("#37474F")
         set(v) { field = v; onChange() }
 
     /**
      * False: the SDK shows no banner and your app shows its own notice, using `SmartMaintenance.addScreenListener`.
-     * It must say support can see (and control) the app and have a Stop that calls `SmartMaintenance.instance?.stop()`.
+     * It must say support can see (and control) the app, with Stop sharing (`SmartMaintenance.instance?.stopSharing()`)
+     * and End session (`SmartMaintenance.instance?.stop()`); while a session runs without sharing, just End session.
      */
     var visible: Boolean = true
         set(v) { field = v; onChange() }

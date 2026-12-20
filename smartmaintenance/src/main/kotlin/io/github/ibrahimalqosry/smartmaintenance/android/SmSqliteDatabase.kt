@@ -42,6 +42,9 @@ open class SmSqliteDatabase(private val file: () -> File) : SmDatabase {
         return name
     }
 
+    /** The App database tab's list: the table names only, one query, no rows read. */
+    override fun tableList(): Map<String, Any?> = use(true) { db -> mapOf("tables" to tables(db).map { mapOf("name" to it) }) }
+
     override fun schema(): Map<String, Any?> = use(true) { db ->
         mapOf("tables" to tables(db).map { t ->
             val sql = db.rawQuery("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", arrayOf(t)).use { if (it.moveToFirst()) it.getString(0) ?: "" else "" }
@@ -57,7 +60,9 @@ open class SmSqliteDatabase(private val file: () -> File) : SmDatabase {
 
     override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean, filters: Map<String, String>?): Map<String, Any?> = use(true) { db ->
         val t = table(db, table)
-        val cols = columns(db, t).map { it["name"] as String }
+        val info = columns(db, t)
+        val cols = info.map { it["name"] as String }
+        val ddl = db.rawQuery("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", arrayOf(t)).use { if (it.moveToFirst()) it.getString(0) ?: "" else "" }
         val (where, args) = smWhere(cols, search, filters)
         val order = if (orderBy != null && orderBy in cols) " ORDER BY ${q(orderBy)}${if (desc) " DESC" else ""}" else " ORDER BY rowid"
         val total = db.rawQuery("SELECT count(*) FROM ${q(t)}$where", args.toTypedArray()).use { it.moveToFirst(); it.getLong(0) }
@@ -65,7 +70,9 @@ open class SmSqliteDatabase(private val file: () -> File) : SmDatabase {
         val list = db.rawQuery("SELECT rowid AS __rowid, * FROM ${q(t)}$where$order LIMIT ${limit.coerceIn(1, 100)} OFFSET $from", args.toTypedArray()).use { c ->
             buildList { while (c.moveToNext()) add(listOf<Any?>(c.getLong(0)) + cols.indices.map { cell(c, it + 1) }) }
         }
-        fit(linkedMapOf("table" to t, "columns" to cols, "rows" to list.toMutableList(), "total" to total, "offset" to from))
+        // The opened table's columns come with its rows (the list itself has names only)
+        fit(linkedMapOf("table" to t, "columns" to cols, "rows" to list.toMutableList(), "total" to total, "offset" to from,
+            "schema" to mapOf("columns" to info, "rowid" to !ddl.uppercase().contains("WITHOUT ROWID"))))
     }
 
     override fun select(sql: String, limit: Int): Map<String, Any?> = use(true) { db ->

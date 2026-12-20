@@ -104,6 +104,11 @@ open class SmSqlDatabase @JvmOverloads constructor(
 
     private fun values(v: Map<String, Any?>?): Map<String, Any?> = (v ?: emptyMap()).mapValues { (_, x) -> if (x is Boolean) (if (x) 1L else 0L) else x }
 
+    override fun tableList(): Map<String, Any?> {
+        checkGuard(SmSqlRequest("DB_TABLES"))
+        return mapOf("tables" to tables().map { mapOf("name" to it) })
+    }
+
     override fun schema(): Map<String, Any?> {
         checkGuard(SmSqlRequest("DB_SCHEMA"))
         return mapOf("tables" to tables().map { t ->
@@ -120,7 +125,9 @@ open class SmSqlDatabase @JvmOverloads constructor(
     override fun rows(table: String, offset: Int, limit: Int, search: String?, orderBy: String?, desc: Boolean, filters: Map<String, String>?): Map<String, Any?> {
         checkGuard(SmSqlRequest("DB_ROWS", table = table))
         val t = table(table)
-        val cols = columns(t).map { it["name"] as String }
+        val info = columns(t)
+        val cols = info.map { it["name"] as String }
+        val ddl = sql.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", listOf(t)).rows.firstOrNull()?.firstOrNull()?.toString() ?: ""
         val (where, found) = smWhere(cols, search, filters)
         val args = found.toMutableList<Any?>()
         val order = if (orderBy != null && orderBy in cols) " ORDER BY ${q(orderBy)}${if (desc) " DESC" else ""}" else " ORDER BY rowid"
@@ -128,7 +135,8 @@ open class SmSqlDatabase @JvmOverloads constructor(
         val from = offset.coerceAtLeast(0)
         val r = sql.query("SELECT rowid AS __rowid, * FROM ${q(t)}$where$order LIMIT ${limit.coerceIn(1, 100)} OFFSET $from", args)
         val list = r.rows.map { row -> listOf<Any?>(num(row[0])) + row.drop(1).map(::cell) }
-        return fit(linkedMapOf("table" to t, "columns" to cols, "rows" to list.toMutableList<Any?>(), "total" to total, "offset" to from))
+        return fit(linkedMapOf("table" to t, "columns" to cols, "rows" to list.toMutableList<Any?>(), "total" to total, "offset" to from,
+            "schema" to mapOf("columns" to info, "rowid" to !ddl.uppercase().contains("WITHOUT ROWID"))))
     }
 
     override fun select(sql: String, limit: Int): Map<String, Any?> {
